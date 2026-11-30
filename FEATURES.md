@@ -172,3 +172,23 @@ The simulator cannot connect a gamepad or remote, so the following were only com
 5. **The video not pausing when the Quick Menu opens.** Both safeguards are written, but it is not yet known which one takes effect.
 6. **Whether the ad rules compile successfully.** On failure the log contains `[AdBlock] rule compilation failed`.
 7. Free Personal Team signing expires after about 7 days and requires running again.
+
+## Site search (Quick Menu > Search)
+
+- **Learning**: when the user confirms an Input Text prompt (Done or Submit) on a field that looks like a search box, the page script (`describeSearchBox` in `BrowserPageAgent.js`) describes it (id, name, type, placeholder, aria-label, CSS path) and `BrowserPreferencesStore` keeps it per host (`www.` removed). A field counts as a search box when it has `type=search` or `role=searchbox`, a search-like id/name/placeholder/aria-label/class, or sits in a search form. Password, email, number and similar fields never count.
+- **Using it**: a site with a remembered box gets `Search <host>` in the Quick Menu, right after Full Screen Video. It opens a focused text field; hold the Siri button on the remote and speak. tvOS has no API to call Siri directly, so this is the keyboard's dictation. When the text jumps by several characters at once and then stays unchanged for 0.8 seconds, the search starts by itself; Return or the Search button starts it too (`presentSiteSearchPrompt` in `ViewController.m`).
+- **Searching** (`searchFill`): finds the box (id, then name, then CSS path, then the best visible match), writes the text through the native value setter so frameworks notice it, then submits the form, or presses Enter and clicks a nearby search button.
+- If the box can no longer be found, the memory for that site is cleared and a toast asks the user to click the box once. `Forget Search Box` in the prompt clears it by hand.
+- Only the top frame is searched; boxes inside iframes are not supported.
+- Whether the automatic start after dictation fires on the device depends on tvOS reporting the dictation; the trace log lines `site search text changed ... mode=...` show what it reports.
+
+## Voice search by URL template (Quick Menu > Voice Search <site>)
+
+`BrowserPreferencesStore.searchTemplates` holds sites that can be searched from any page: `name` plus a `template` URL where `{query}` is replaced with the percent-encoded keyword. The default list has `kubb.tv` -> `https://www.kubb.tv/search/{query}`. Each entry adds `Voice Search <name>` to the Quick Menu; it opens the same focused text prompt as the site search (hold the Siri button and speak, it starts when the text settles), then loads the filled-in URL in the current tab (`searchWithTemplate:keyword:` in `ViewController.m`). There is no in-app editor for the list yet.
+
+Starting it by voice from the Apple TV home screen is not supported: the app has no URL scheme or Siri intent, and a Siri Remote is the only input device in use here.
+
+### Siri search experiment (App Intents)
+
+`BrowserSearchIntent.swift` declares an App Shortcut (`SearchSiteIntent`) that Siri can start with "<app name> search" (zh-Hans phrases in `zh-Hans.lproj/AppShortcuts.strings`). Siri then asks for the keyword; the intent stores it in `UserDefaults` (`PendingVoiceSearch`) and brings the app to the foreground, and `openPendingVoiceSearchIfAny` in `ViewController.m` opens the first template of `searchTemplates`. A free-form keyword cannot be part of the phrase itself, so this is two spoken steps. Whether Siri on Apple TV runs third-party App Shortcuts is unverified: check with the Siri phrase on the device, then the trace log line `siri search keyword`.
+

@@ -724,6 +724,154 @@
 
     // ---- native API (top frame) -------------------------------------------
 
+    // ---- site search box ----------------------------------------------------
+    // The native side remembers one search box per site. It is described by several attributes so
+    // that a small markup change on the site does not lose it.
+
+    var NON_TEXT_TYPES = ['password', 'email', 'tel', 'number', 'date', 'datetime', 'datetime-local', 'month',
+        'time', 'week', 'url', 'file', 'checkbox', 'radio', 'button', 'submit', 'hidden'];
+    var SEARCH_WORDS = /search|query|keyword|搜索|搜尋|检索|搜一搜/i;
+    var SEARCH_NAMES = /^(q|s|k|kw|wd|query|keyword|keywords|searchword|search_query)$/i;
+
+    function isTextEntry(element) {
+        if (!element || !element.tagName) { return false; }
+        var tag = element.tagName.toLowerCase();
+        if (tag === 'textarea') { return true; }
+        if (tag === 'input') { return NON_TEXT_TYPES.indexOf((element.type || '').toLowerCase()) < 0; }
+        return !!element.isContentEditable;
+    }
+
+    function looksLikeSearchBox(element) {
+        if (!isTextEntry(element)) { return false; }
+        var type = (element.type || '').toLowerCase();
+        var role = (element.getAttribute('role') || '').toLowerCase();
+        if (type === 'search' || role === 'searchbox') { return true; }
+        if (SEARCH_NAMES.test(element.name || '') || SEARCH_NAMES.test(element.id || '')) { return true; }
+        var words = [element.id, element.name, element.placeholder, element.getAttribute('aria-label'), element.title,
+            typeof element.className === 'string' ? element.className : ''].join(' ');
+        if (SEARCH_WORDS.test(words)) { return true; }
+        var form = element.form || (element.closest ? element.closest('form') : null);
+        if (form && ((form.getAttribute('role') || '').toLowerCase() === 'search' || SEARCH_WORDS.test(form.getAttribute('action') || ''))) { return true; }
+        return !!(element.closest && element.closest('[role="search"]'));
+    }
+
+    function cssEscape(value) {
+        return window.CSS && CSS.escape ? CSS.escape(value) : String(value).replace(/([^\w-])/g, '\\$1');
+    }
+
+    function cssPath(element) {
+        var parts = [];
+        for (var node = element, depth = 0; node && node.nodeType === 1 && depth < 7; node = node.parentElement, depth++) {
+            if (node.id && document.querySelectorAll('#' + cssEscape(node.id)).length === 1) {
+                parts.unshift('#' + cssEscape(node.id));
+                break;
+            }
+            var tag = node.tagName.toLowerCase();
+            var index = 1;
+            for (var sibling = node.previousElementSibling; sibling; sibling = sibling.previousElementSibling) {
+                if (sibling.tagName === node.tagName) { index += 1; }
+            }
+            parts.unshift(tag + ':nth-of-type(' + index + ')');
+        }
+        return parts.join(' > ');
+    }
+
+    function describeSearchBox() {
+        var element = window.__browserLastEditableElement;
+        if (!element || !element.isConnected || !looksLikeSearchBox(element)) { return ''; }
+        return JSON.stringify({
+            tag: element.tagName.toLowerCase(),
+            id: element.id || '',
+            name: element.name || '',
+            type: (element.type || '').toLowerCase(),
+            placeholder: element.placeholder || '',
+            ariaLabel: element.getAttribute('aria-label') || '',
+            role: element.getAttribute('role') || '',
+            path: cssPath(element)
+        });
+    }
+
+    function isVisible(element) {
+        var rect = element.getBoundingClientRect();
+        return rect.width > 0 && rect.height > 0;
+    }
+
+    function findSearchBox(d) {
+        var element = null;
+        try { if (d.id) { element = document.getElementById(d.id); } } catch (error) {}
+        if (isTextEntry(element)) { return element; }
+        try { if (d.name) { element = document.querySelector(d.tag + '[name="' + String(d.name).replace(/"/g, '\\"') + '"]'); } } catch (error) {}
+        if (isTextEntry(element)) { return element; }
+        try { if (d.path) { element = document.querySelector(d.path); } } catch (error) {}
+        if (isTextEntry(element)) { return element; }
+        var best = null;
+        var bestScore = 0;
+        collect('input,textarea,[contenteditable="true"],[contenteditable=""]').forEach(function (candidate) {
+            if (!isTextEntry(candidate) || !isVisible(candidate)) { return; }
+            var score = 0;
+            if (d.placeholder && candidate.placeholder === d.placeholder) { score += 3; }
+            if (d.ariaLabel && candidate.getAttribute('aria-label') === d.ariaLabel) { score += 3; }
+            if (d.type && (candidate.type || '').toLowerCase() === d.type) { score += 1; }
+            if (looksLikeSearchBox(candidate)) { score += 2; }
+            if (score > bestScore) { bestScore = score; best = candidate; }
+        });
+        return bestScore >= 3 ? best : null;
+    }
+
+    function setFieldValue(element, text) {
+        if (element.isContentEditable && element.tagName.toLowerCase() !== 'input' && element.tagName.toLowerCase() !== 'textarea') {
+            element.textContent = text;
+        } else {
+            var proto = element.tagName.toLowerCase() === 'textarea' ? window.HTMLTextAreaElement.prototype : window.HTMLInputElement.prototype;
+            var descriptor = Object.getOwnPropertyDescriptor(proto, 'value');
+            if (descriptor && descriptor.set) { descriptor.set.call(element, text); } else { element.value = text; }
+        }
+        try { element.dispatchEvent(new InputEvent('input', { bubbles: true, composed: true, data: text, inputType: 'insertText' })); }
+        catch (error) { element.dispatchEvent(new Event('input', { bubbles: true })); }
+        element.dispatchEvent(new Event('change', { bubbles: true }));
+    }
+
+    function pressEnter(element) {
+        ['keydown', 'keypress', 'keyup'].forEach(function (type) {
+            try {
+                element.dispatchEvent(new KeyboardEvent(type, { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true, composed: true }));
+            } catch (error) {}
+        });
+    }
+
+    function clickNearbySubmit(element) {
+        for (var node = element.parentElement, depth = 0; node && depth < 4; node = node.parentElement, depth++) {
+            var buttons = node.querySelectorAll('button[type="submit"],input[type="submit"],button,[role="button"]');
+            for (var i = 0; i < buttons.length; i++) {
+                var button = buttons[i];
+                if (button === element || !isVisible(button)) { continue; }
+                var label = [button.getAttribute('aria-label'), button.title, button.textContent, button.className, button.id].join(' ');
+                if (button.type === 'submit' || SEARCH_WORDS.test(label)) { button.click(); return true; }
+            }
+        }
+        return false;
+    }
+
+    // Fills the remembered search box with the text and starts the search.
+    function searchFill(d, text) {
+        if (!d || typeof d !== 'object') { return 'failed'; }
+        var element = findSearchBox(d);
+        if (!element) { return 'notfound'; }
+        try { element.focus(); } catch (error) {}
+        try { setFieldValue(element, String(text)); } catch (error) { return 'failed'; }
+        var form = element.form || (element.closest ? element.closest('form') : null);
+        var startHref = location.href;
+        if (form) {
+            try { if (form.requestSubmit) { form.requestSubmit(); } else { form.submit(); } } catch (error) { pressEnter(element); }
+        } else {
+            pressEnter(element);
+            setTimeout(function () {
+                if (location.href === startHref && element.isConnected) { clickNearbySubmit(element); }
+            }, 500);
+        }
+        return 'ok';
+    }
+
     T.activate = function (x, y, clickLocally) { return activate(Number(x), Number(y), !!clickLocally); };
     T.exit = function () { exitLocal(false); return 'ok'; };
     T.command = function (name, value) { return runCommand(name, value); };
@@ -735,6 +883,8 @@
     // state: { id: string, b: [17+ values 0..1], a: [lx, ly, rx, ry] } or null when game mode is off.
     T.pad = function (state) { setPad(state, true); return 'ok'; };
     T.state = function () { return T.active ? '1' : '0'; };
+    T.describeSearchBox = function () { return describeSearchBox(); };
+    T.searchFill = function (descriptor, text) { return searchFill(descriptor, text); };
 
     if (isTop) { postNative({ type: 'fs', active: false }); }
 })();

@@ -60,6 +60,9 @@ static UIColor *kTextColor(void) {
 
 - (void)viewDidLoad {
     [super viewDidLoad];
+    for (NSNotificationName name in @[UIApplicationDidBecomeActiveNotification, @"BrowserPendingVoiceSearch"]) {
+        [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(openPendingVoiceSearchIfAny) name:name object:nil];
+    }
     self.definesPresentationContext = YES;
     self.scrollViewAllowBounces = YES;
 
@@ -127,6 +130,7 @@ static UIColor *kTextColor(void) {
 
 - (void)viewDidAppear:(BOOL)animated {
     [super viewDidAppear:animated];
+    [self openPendingVoiceSearchIfAny];
     [self.tabCoordinator webViewDidAppear];
     if (!self.preferencesStore.dontShowHintsOnLaunch && !self.displayedHintsOnLaunch) {
         [self showHintsAlert];
@@ -388,6 +392,32 @@ static UIColor *kTextColor(void) {
         }]];
     }
 
+    for (NSDictionary *searchTemplate in self.preferencesStore.searchTemplates) {
+        NSString *name = [searchTemplate[@"name"] isKindOfClass:[NSString class]] ? searchTemplate[@"name"] : @"";
+        if (name.length == 0) {
+            continue;
+        }
+        [alertController addAction:[UIAlertAction actionWithTitle:[NSString stringWithFormat:@"Voice Search %@", name]
+                                                            style:UIAlertActionStyleDefault
+                                                          handler:^(__unused UIAlertAction *action) {
+            [self presentSearchPromptWithTitle:[NSString stringWithFormat:@"Search %@", name]
+                                 forgetHandler:nil
+                                       handler:^(NSString *text) {
+                [self searchWithTemplate:searchTemplate keyword:text];
+            }];
+        }]];
+    }
+
+    NSString *searchHost = self.webview.request.URL.host;
+    if ([self.preferencesStore searchBoxDescriptorForHost:searchHost] != nil) {
+        NSString *title = [NSString stringWithFormat:@"Search %@", [BrowserPreferencesStore searchBoxKeyForHost:searchHost]];
+        [alertController addAction:[UIAlertAction actionWithTitle:title
+                                                            style:UIAlertActionStyleDefault
+                                                          handler:^(__unused UIAlertAction *action) {
+            [self presentSiteSearchPrompt];
+        }]];
+    }
+
     if (self.webview.canGoBack) {
         [alertController addAction:[UIAlertAction actionWithTitle:@"Go Back"
                                                             style:UIAlertActionStyleDefault
@@ -525,7 +555,7 @@ static UIColor *kTextColor(void) {
 
 - (void)showHintsAlert {
     UIAlertController *alertController = [UIAlertController alertControllerWithTitle:@"Usage Guide"
-                                                                             message:@"Arrows / D-pad move the cursor; push against a screen edge to scroll.\nSelect / A clicks. Quick Menu > Full Screen Video plays the video full screen.\nMenu / B goes back, and leaves full screen video.\nPlay/Pause / X opens the Quick Menu.\nIn full screen: Select pauses, Left/Right skip 10 seconds.\nGamepad: Switch Y / PS square / Xbox X plays the video full screen, L1 back, R1 forward, hold L2 / R2 to move faster."
+                                                                             message:@"Arrows / D-pad move the cursor; push against a screen edge to scroll.\nSelect / A clicks. Quick Menu > Full Screen Video plays the video full screen. After you search a site once, Quick Menu > Search lets you speak the query.\nMenu / B goes back, and leaves full screen video.\nPlay/Pause / X opens the Quick Menu.\nIn full screen: Select pauses, Left/Right skip 10 seconds.\nGamepad: Switch Y / PS square / Xbox X plays the video full screen, L1 back, R1 forward, hold L2 / R2 to move faster."
                                                                       preferredStyle:UIAlertControllerStyleAlert];
 
     __weak typeof(self) weakSelf = self;
@@ -701,6 +731,162 @@ static UIColor *kTextColor(void) {
         // "frame" means a cross-origin iframe took the click itself; everything else is a normal click.
         [self.pageActionCoordinator handlePageSelectionAtDOMPoint:domPoint webView:self.webview];
     }
+}
+
+#pragma mark - Site search
+
+static NSString *BrowserJSONLiteral(id object) {
+    NSData *data = [NSJSONSerialization dataWithJSONObject:@[object] options:0 error:nil];
+    NSString *array = data != nil ? [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] : @"[null]";
+    return [array substringWithRange:NSMakeRange(1, array.length - 2)];
+}
+
+/// Runs the remembered search box of the current site with `text`.
+- (void)performSiteSearchWithText:(NSString *)text {
+    NSString *host = self.webview.request.URL.host;
+    NSDictionary *descriptor = [self.preferencesStore searchBoxDescriptorForHost:host];
+    if (descriptor == nil || text.length == 0) {
+        return;
+    }
+    NSString *call = [NSString stringWithFormat:@"searchFill(%@,%@)", BrowserJSONLiteral(descriptor), BrowserJSONLiteral(text)];
+    NSString *result = [self evaluatePageAgentCall:call fallback:@"failed"];
+    BrowserInputTraceMessage([NSString stringWithFormat:@"site search '%@' on %@ -> %@", text, host, result]);
+    if ([result isEqualToString:@"notfound"]) {
+        [self.preferencesStore setSearchBoxDescriptor:nil forHost:host];
+        [self showToastWithMessage:@"Search box not found. Click the search box once to learn it again."];
+    } else if ([result isEqualToString:@"failed"]) {
+        [self showToastWithMessage:@"Search failed on this page."];
+    }
+}
+
+- (void)presentSiteSearchPrompt {
+    NSString *host = [BrowserPreferencesStore searchBoxKeyForHost:self.webview.request.URL.host];
+    __weak typeof(self) weakSelf = self;
+    [self presentSearchPromptWithTitle:[NSString stringWithFormat:@"Search %@", host]
+                         forgetHandler:^{
+        [weakSelf.preferencesStore setSearchBoxDescriptor:nil forHost:weakSelf.webview.request.URL.host];
+    }
+                               handler:^(NSString *text) {
+        [weakSelf performSiteSearchWithText:text];
+    }];
+}
+
+/// A Siri search ("<app name> search" + keyword) leaves the keyword in UserDefaults (BrowserSearchIntent.swift).
+- (void)openPendingVoiceSearchIfAny {
+    NSString *keyword = [[NSUserDefaults standardUserDefaults] stringForKey:@"PendingVoiceSearch"];
+    if (keyword.length == 0) {
+        return;
+    }
+    [[NSUserDefaults standardUserDefaults] removeObjectForKey:@"PendingVoiceSearch"];
+    NSDictionary *searchTemplate = self.preferencesStore.searchTemplates.firstObject;
+    BrowserInputTraceMessage([NSString stringWithFormat:@"siri search keyword '%@' template=%@", keyword, searchTemplate[@"name"] ?: @"-"]);
+    if (searchTemplate != nil) {
+        [self searchWithTemplate:searchTemplate keyword:keyword];
+    }
+}
+
+/// Opens the search page of a site straight from a URL template, e.g. https://example.com/search/{query}.
+- (void)searchWithTemplate:(NSDictionary *)searchTemplate keyword:(NSString *)keyword {
+    NSString *template = [searchTemplate[@"template"] isKindOfClass:[NSString class]] ? searchTemplate[@"template"] : @"";
+    NSString *encoded = [keyword stringByAddingPercentEncodingWithAllowedCharacters:NSCharacterSet.URLPathAllowedCharacterSet];
+    encoded = [encoded stringByReplacingOccurrencesOfString:@"/" withString:@"%2F"];
+    NSString *urlString = [template stringByReplacingOccurrencesOfString:@"{query}" withString:encoded ?: @""];
+    NSURLRequest *request = [self.navigationService requestForURLString:urlString];
+    BrowserInputTraceMessage([NSString stringWithFormat:@"template search '%@' -> %@ (%d)", keyword, urlString, request != nil]);
+    if (request == nil) {
+        [self showToastWithMessage:@"Could not open the search page."];
+        return;
+    }
+    [self.webview loadRequest:request];
+}
+
+/// A text field that is already focused: hold the Siri button on the remote and speak. When the
+/// dictated text stops changing, `handler` runs by itself; Return and the Search button run it too.
+- (void)presentSearchPromptWithTitle:(NSString *)title
+                       forgetHandler:(void (^)(void))forgetHandler
+                             handler:(void (^)(NSString *text))handler {
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:title
+                                                                   message:@"Hold the Siri button and speak, or type."
+                                                            preferredStyle:UIAlertControllerStyleAlert];
+    __block BOOL fired = NO;
+    __block NSUInteger lastLength = 0;
+    __block NSUInteger changeCounter = 0;
+    __block BOOL sawJump = NO;
+    __weak UIAlertController *weakAlert = alert;
+    __block id observer = nil;
+
+    void (^fire)(NSString *) = ^(NSString *why) {
+        UIAlertController *strongAlert = weakAlert;
+        NSString *text = [strongAlert.textFields.firstObject.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+        if (fired || strongAlert == nil || text.length == 0) {
+            return;
+        }
+        fired = YES;
+        BrowserInputTraceMessage([NSString stringWithFormat:@"site search prompt fires (%@): %@", why, text]);
+        if (observer != nil) {
+            [[NSNotificationCenter defaultCenter] removeObserver:observer];
+            observer = nil;
+        }
+        [strongAlert dismissViewControllerAnimated:YES completion:^{
+            handler(text);
+        }];
+    };
+
+    [alert addTextFieldWithConfigurationHandler:^(UITextField *textField) {
+        textField.placeholder = @"Search";
+        textField.returnKeyType = UIReturnKeySearch;
+        textField.autocorrectionType = UITextAutocorrectionTypeNo;
+        observer = [[NSNotificationCenter defaultCenter] addObserverForName:UITextFieldTextDidChangeNotification
+                                                                      object:textField
+                                                                       queue:NSOperationQueue.mainQueue
+                                                                  usingBlock:^(NSNotification *note) {
+            UITextField *field = note.object;
+            NSString *mode = field.textInputMode.primaryLanguage ?: @"-";
+            NSUInteger length = field.text.length;
+            BOOL dictation = [mode isEqualToString:@"dictation"];
+            // Typing changes the text one character at a time; dictation or paste adds several at once.
+            BOOL jumped = length > lastLength + 1;
+            lastLength = length;
+            BrowserInputTraceMessage([NSString stringWithFormat:@"site search text changed len=%lu mode=%@ jump=%d", (unsigned long)length, mode, jumped]);
+            if (dictation || jumped) {
+                sawJump = YES;
+            }
+            if (!sawJump) {
+                return;
+            }
+            NSUInteger ticket = ++changeCounter;
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.8 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                if (ticket == changeCounter) {
+                    fire(@"dictation settled");
+                }
+            });
+        }];
+        // Return / Select on the keyboard.
+        [textField addAction:[UIAction actionWithHandler:^(__unused UIAction *action) {
+            fire(@"return key");
+        }] forControlEvents:UIControlEventEditingDidEndOnExit];
+    }];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Search"
+                                              style:UIAlertActionStyleDefault
+                                            handler:^(__unused UIAlertAction *action) {
+        fire(@"Search button");
+    }]];
+    if (forgetHandler != nil) {
+        [alert addAction:[UIAlertAction actionWithTitle:@"Forget Search Box"
+                                                  style:UIAlertActionStyleDestructive
+                                                handler:^(__unused UIAlertAction *action) {
+            fired = YES;
+            if (observer != nil) { [[NSNotificationCenter defaultCenter] removeObserver:observer]; observer = nil; }
+            forgetHandler();
+        }]];
+    }
+    [alert addAction:[UIAlertAction actionWithTitle:nil style:UIAlertActionStyleCancel handler:^(__unused UIAlertAction *action) {
+        fired = YES;
+        if (observer != nil) { [[NSNotificationCenter defaultCenter] removeObserver:observer]; observer = nil; }
+    }]];
+    [self presentViewController:alert animated:YES completion:^{
+        [alert.textFields.firstObject becomeFirstResponder];
+    }];
 }
 
 /// Quick Menu command: the video under the cursor, else the page's main video, fills the screen.
@@ -904,6 +1090,19 @@ static UIColor *kTextColor(void) {
 
 - (void)browserPageActionCoordinatorPresentViewController:(UIViewController *)viewController {
     [self browserPresentViewController:viewController];
+}
+
+- (void)browserPageActionCoordinatorDidFillSearchBox:(NSDictionary *)descriptor {
+    NSString *host = self.webview.request.URL.host;
+    if (host.length == 0) {
+        return;
+    }
+    BOOL isNew = [self.preferencesStore searchBoxDescriptorForHost:host] == nil;
+    [self.preferencesStore setSearchBoxDescriptor:descriptor forHost:host];
+    BrowserInputTraceMessage([NSString stringWithFormat:@"search box recorded for %@ (new=%d) %@", host, isNew, descriptor]);
+    if (isNew) {
+        [self showToastWithMessage:[NSString stringWithFormat:@"Search box saved for %@ (Quick Menu > Search)", [BrowserPreferencesStore searchBoxKeyForHost:host]]];
+    }
 }
 
 - (BOOL)browserPageActionCoordinatorCreateNewTabWithRequest:(NSURLRequest *)request {

@@ -1,5 +1,7 @@
 #import <Foundation/Foundation.h>
 
+NS_ASSUME_NONNULL_BEGIN
+
 @class BrowserViewModel;
 @class BrowserNavigationService;
 
@@ -10,3 +12,5 @@
 - (nullable NSURLRequest *)consumeSavedURLToReopenRequestWithNavigationService:(BrowserNavigationService *)navigationService;
 
 @end
+
+NS_ASSUME_NONNULL_END

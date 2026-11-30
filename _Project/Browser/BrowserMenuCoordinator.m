@@ -2,6 +2,17 @@
 #import "BrowserPreferencesStore.h"
 #import "BrowserWebView.h"
 
+/// Bounds of the screen the app is on, found through the connected scene (UIScreen.mainScreen is deprecated).
+static CGRect BrowserScreenBounds(void) {
+    for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
+        if ([scene isKindOfClass:[UIWindowScene class]]) {
+            return ((UIWindowScene *)scene).screen.bounds;
+        }
+    }
+    return CGRectMake(0.0, 0.0, 1920.0, 1080.0);
+}
+
+
 static UIColor *MenuTextColor(void) {
     if (@available(tvOS 13, *)) {
         return UIColor.labelColor;
@@ -116,7 +127,7 @@ typedef void (^BrowserAdvancedMenuItemHandler)(void);
     [super viewDidLoad];
     self.view.backgroundColor = UIColor.clearColor;
 
-    self.panelWidth = MIN(MAX(CGRectGetWidth(UIScreen.mainScreen.bounds) * 0.38, 480.0), 700.0);
+    self.panelWidth = MIN(MAX(CGRectGetWidth(BrowserScreenBounds()) * 0.38, 480.0), 700.0);
     self.usingNativeGlassEffect = (NSClassFromString(@"UIGlassEffect") != Nil);
 
     UIView *dimView = [UIView new];

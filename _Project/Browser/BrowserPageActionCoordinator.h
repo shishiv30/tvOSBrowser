@@ -12,6 +12,8 @@ NS_ASSUME_NONNULL_BEGIN
 
 - (void)browserPageActionCoordinatorPresentViewController:(UIViewController *)viewController;
 - (BOOL)browserPageActionCoordinatorCreateNewTabWithRequest:(NSURLRequest *)request;
+/// The user filled a field that looks like a search box; `descriptor` says how to find it again.
+- (void)browserPageActionCoordinatorDidFillSearchBox:(NSDictionary *)descriptor;
 
 @end
 

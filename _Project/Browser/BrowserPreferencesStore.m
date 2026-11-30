@@ -8,6 +8,8 @@ static NSString * const kEnableFullscreenVideoPlaybackDefaultsKey = @"EnableFull
 static NSString * const kScalePagesToFitDefaultsKey = @"ScalePagesToFit";
 static NSString * const kDontShowHintsOnLaunchDefaultsKey = @"DontShowHintsOnLaunch";
 static NSString * const kHomepageDefaultsKey = @"homepage";
+static NSString * const kSearchBoxesDefaultsKey = @"SearchBoxesByHost";
+static NSString * const kSearchTemplatesDefaultsKey = @"SearchTemplates";
 
 static NSUInteger const kDefaultTextFontSize = 100;
 static NSUInteger const kMinimumTextFontSize = 50;
@@ -78,6 +80,49 @@ static NSUInteger const kMaximumTextFontSize = 200;
 - (void)setTextFontSize:(NSUInteger)textFontSize {
     textFontSize = MIN(kMaximumTextFontSize, MAX(kMinimumTextFontSize, textFontSize));
     [[self defaults] setObject:@(textFontSize) forKey:kTextFontSizeDefaultsKey];
+    [[self defaults] synchronize];
+}
+
+- (NSArray<NSDictionary *> *)searchTemplates {
+    NSArray *stored = [[self defaults] arrayForKey:kSearchTemplatesDefaultsKey];
+    if (stored != nil) {
+        return stored;
+    }
+    return @[@{@"name": @"kubb.tv", @"template": @"https://www.kubb.tv/search/{query}"}];
+}
+
+- (void)setSearchTemplates:(NSArray<NSDictionary *> *)searchTemplates {
+    [[self defaults] setObject:searchTemplates ?: @[] forKey:kSearchTemplatesDefaultsKey];
+    [[self defaults] synchronize];
+}
+
++ (NSString *)searchBoxKeyForHost:(NSString *)host {
+    NSString *key = host.lowercaseString ?: @"";
+    return [key hasPrefix:@"www."] ? [key substringFromIndex:4] : key;
+}
+
+- (NSDictionary *)searchBoxDescriptorForHost:(NSString *)host {
+    NSString *key = [BrowserPreferencesStore searchBoxKeyForHost:host];
+    if (key.length == 0) {
+        return nil;
+    }
+    NSDictionary *all = [[self defaults] dictionaryForKey:kSearchBoxesDefaultsKey];
+    NSDictionary *descriptor = all[key];
+    return [descriptor isKindOfClass:[NSDictionary class]] ? descriptor : nil;
+}
+
+- (void)setSearchBoxDescriptor:(NSDictionary *)descriptor forHost:(NSString *)host {
+    NSString *key = [BrowserPreferencesStore searchBoxKeyForHost:host];
+    if (key.length == 0) {
+        return;
+    }
+    NSMutableDictionary *all = [[[self defaults] dictionaryForKey:kSearchBoxesDefaultsKey] mutableCopy] ?: [NSMutableDictionary dictionary];
+    if (descriptor != nil) {
+        all[key] = descriptor;
+    } else {
+        [all removeObjectForKey:key];
+    }
+    [[self defaults] setObject:all forKey:kSearchBoxesDefaultsKey];
     [[self defaults] synchronize];
 }
 

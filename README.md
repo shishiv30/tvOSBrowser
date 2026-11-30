@@ -204,6 +204,7 @@ The remote and gamepads use the same set of logical keys:
 | Scroll page | Quickly press Up / Down twice | Right stick, or quickly press the D-pad twice |
 | Game Mode toggle | — | Hold − (Create on PS5, View on Xbox) for 0.7 seconds |
 
+- **Searching a site**: after you search a site once with the on-screen field, the Quick Menu gets a `Search` item for it. Choose it, hold the Siri button on the remote and speak, and the search runs.
 - **Watching video**: open the Quick Menu and choose **Full Screen Video** (the first item); the video under the pointer, or the page's main video, fills the screen. Select itself only clicks. While fullscreen, Left / Right seeks back / forward 10 seconds, Select pauses / plays, and Cancel exits fullscreen.
 - **Quick Menu**: Back, Forward, enter a URL or search, Refresh, Hide Top Bar, Ad Block toggle, Game Mode, More Options, Bookmarks.
 - **Game Mode**: when on, the gamepad no longer controls the browser and is instead handed to the web page through the standard Gamepad API, for playing browser games. Hold the same button again to exit. **Gamepad Test** in the bookmarks lets you check that every gamepad button works.

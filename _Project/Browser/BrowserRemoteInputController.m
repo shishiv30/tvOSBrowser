@@ -2,6 +2,17 @@
 
 #import <GameController/GameController.h>
 
+/// Bounds of the screen the app is on, found through the connected scene (UIScreen.mainScreen is deprecated).
+static CGRect BrowserScreenBounds(void) {
+    for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
+        if ([scene isKindOfClass:[UIWindowScene class]]) {
+            return ((UIWindowScene *)scene).screen.bounds;
+        }
+    }
+    return CGRectMake(0.0, 0.0, 1920.0, 1080.0);
+}
+
+
 // Input trace: every direction-related event is appended to Library/Caches/input-trace.log so a
 // runaway cursor on a real device can be diagnosed afterwards. Pull the file with
 //   xcrun devicectl device copy from --device <name> --domain-type appDataContainer \
@@ -239,7 +250,7 @@ static NSString *BrowserPressPhaseString(UIPressPhase phase) {
                                                     valueOptions:NSPointerFunctionsStrongMemory];
 
         _cursorView = [[UIImageView alloc] initWithFrame:CGRectMake(0, 0, 64, 64)];
-        _cursorView.center = CGPointMake(CGRectGetMidX([UIScreen mainScreen].bounds), CGRectGetMidY([UIScreen mainScreen].bounds));
+        _cursorView.center = CGPointMake(CGRectGetMidX(BrowserScreenBounds()), CGRectGetMidY(BrowserScreenBounds()));
         _cursorView.image = BrowserDefaultCursor();
 
         _manualScrollPanRecognizer = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(handleManualScrollPan:)];
@@ -461,7 +472,7 @@ static BrowserDirectionMask BrowserDirectionMaskForDpad(GCControllerDirectionPad
     UIView *limitView = self.rootView;
     CGRect bounds = limitView != nil ? limitView.bounds : CGRectZero;
     if (CGRectIsEmpty(bounds)) {
-        bounds = [UIScreen mainScreen].bounds;
+        bounds = BrowserScreenBounds();
     }
     return bounds;
 }

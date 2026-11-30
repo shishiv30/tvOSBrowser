@@ -199,7 +199,10 @@ static NSString *BrowserNativePlayerPressPhaseString(UIPressPhase phase) {
 }
 
 - (void)handlePlayerItemNewErrorLogEntry:(NSNotification *)notification {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
     AVPlayerItemErrorLog *errorLog = self.player.currentItem.errorLog;
+#pragma clang diagnostic pop
     AVPlayerItemErrorLogEvent *lastEvent = errorLog.events.lastObject;
     [self log:@"errorLog domain=%@ status=%ld comment=%@ serverAddress=%@ playbackSessionID=%@",
      lastEvent.errorDomain ?: @"",

@@ -1,0 +1,3 @@
+/* Siri phrases; \U641C\U7D22 = search, \U5728 = "in". */
+"Search ${applicationName}" = "${applicationName}\U641C\U7D22";
+"Search in ${applicationName}" = "\U5728${applicationName}\U641C\U7D22";

@@ -50,6 +50,8 @@
 		B002B8721BAE420500C744AF /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = B002B8711BAE420500C744AF /* Assets.xcassets */; };
 		C0C0E0A11BAE420500C744AF /* BrowserPageAgent.js in Resources */ = {isa = PBXBuildFile; fileRef = C0C0E0A21BAE420500C744AF /* BrowserPageAgent.js */; };
 		C0C0E0A31BAE420500C744AF /* GamepadTest.html in Resources */ = {isa = PBXBuildFile; fileRef = C0C0E0A41BAE420500C744AF /* GamepadTest.html */; };
+		A1B49AA12D800000001D58A1 /* BrowserSearchIntent.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B49AA02D800000001D58A1 /* BrowserSearchIntent.swift */; };
+		A1B49AA42D800000001D58A1 /* AppShortcuts.strings in Resources */ = {isa = PBXBuildFile; fileRef = A1B49AA22D800000001D58A1 /* AppShortcuts.strings */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -119,6 +121,8 @@
 		C0C0E0A41BAE420500C744AF /* GamepadTest.html */ = {isa = PBXFileReference; lastKnownFileType = text.html; path = GamepadTest.html; sourceTree = "<group>"; };
 		B002B8731BAE420500C744AF /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		B0F6B4611BAEBF9900E2F26B /* ../README.mdown */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = net.daringfireball.markdown; path = ../README.mdown; sourceTree = "<group>"; };
+		A1B49AA02D800000001D58A1 /* BrowserSearchIntent.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BrowserSearchIntent.swift; sourceTree = "<group>"; };
+		A1B49AA32D800000001D58A1 /* zh-Hans */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = "zh-Hans"; path = "zh-Hans.lproj/AppShortcuts.strings"; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -201,6 +205,8 @@
 				A1B49A912D700030001D58A1 /* BrowserPageActionCoordinator.m */,
 				A1B49A932D700040001D58A1 /* BrowserRemoteInputController.h */,
 				A1B49A942D700040001D58A1 /* BrowserRemoteInputController.m */,
+				A1B49AA02D800000001D58A1 /* BrowserSearchIntent.swift */,
+				A1B49AA22D800000001D58A1 /* AppShortcuts.strings */,
 				A1B49A8A2D700010001D58A1 /* BrowserTabCoordinator.h */,
 				A1B49A8B2D700010001D58A1 /* BrowserTabCoordinator.m */,
 				A1B49A8D2D700020001D58A1 /* BrowserTabOverviewController.h */,
@@ -356,7 +362,7 @@
 			isa = PBXProject;
 			attributes = {
 				BuildIndependentTargetsInParallel = YES;
-				LastUpgradeCheck = 2620;
+				LastUpgradeCheck = 2720;
 				ORGANIZATIONNAME = "High Caffeine Content";
 				TargetAttributes = {
 					B002B8611BAE420500C744AF = {
@@ -371,6 +377,7 @@
 			knownRegions = (
 				en,
 				Base,
+				"zh-Hans",
 			);
 			mainGroup = B002B8591BAE420500C744AF;
 			productRefGroup = B002B8631BAE420500C744AF /* Products */;
@@ -393,6 +400,7 @@
 				3A2A7C2421E790000083CB13 /* plus.png in Resources */,
 				B002B8721BAE420500C744AF /* Assets.xcassets in Resources */,
 				C0C0E0A11BAE420500C744AF /* BrowserPageAgent.js in Resources */,
+				A1B49AA42D800000001D58A1 /* AppShortcuts.strings in Resources */,
 				C0C0E0A31BAE420500C744AF /* GamepadTest.html in Resources */,
 				B002B8701BAE420500C744AF /* Main.storyboard in Resources */,
 				3A2A7C1821E7805D0083CB13 /* right-arrow-forward.png in Resources */,
@@ -431,6 +439,7 @@
 				A1B49A552D68143D001D58A1 /* BrowserMenuCoordinator.m in Sources */,
 				A1B49A922D700030001D58A1 /* BrowserPageActionCoordinator.m in Sources */,
 				A1B49A952D700040001D58A1 /* BrowserRemoteInputController.m in Sources */,
+				A1B49AA12D800000001D58A1 /* BrowserSearchIntent.swift in Sources */,
 				A1B49A8C2D700010001D58A1 /* BrowserTabCoordinator.m in Sources */,
 				A1B49A8F2D700020001D58A1 /* BrowserTabOverviewController.m in Sources */,
 				A1B49A872D6D2000001D58A1 /* BrowserVideoPlaybackCoordinator.m in Sources */,
@@ -465,6 +474,14 @@
 				B002B86F1BAE420500C744AF /* Base */,
 			);
 			name = Main.storyboard;
+			sourceTree = "<group>";
+		};
+		A1B49AA22D800000001D58A1 /* AppShortcuts.strings */ = {
+			isa = PBXVariantGroup;
+			children = (
+				A1B49AA32D800000001D58A1 /* zh-Hans */,
+			);
+			name = AppShortcuts.strings;
 			sourceTree = "<group>";
 		};
 /* End PBXVariantGroup section */
@@ -601,6 +618,7 @@
 				PRODUCT_BUNDLE_IDENTIFIER = com.conjeezou.tvbrowser;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SCAN_ALL_SOURCE_FILES_FOR_INCLUDES = NO;
+				SWIFT_VERSION = 5.0;
 				TVOS_DEPLOYMENT_TARGET = 27.0;
 			};
 			name = Debug;
@@ -626,6 +644,7 @@
 				PRODUCT_BUNDLE_IDENTIFIER = com.conjeezou.tvbrowser;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SCAN_ALL_SOURCE_FILES_FOR_INCLUDES = NO;
+				SWIFT_VERSION = 5.0;
 				TVOS_DEPLOYMENT_TARGET = 27.0;
 			};
 			name = Release;

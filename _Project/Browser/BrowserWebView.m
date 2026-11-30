@@ -693,15 +693,14 @@ static NSURL *BrowserBuiltInPageURL(NSURL *URL) {
 @implementation BrowserWebView
 
 - (instancetype)initWithFrame:(CGRect)frame {
+    (void)frame;
     return [self initWithUserAgent:nil allowsInlineMediaPlayback:YES];
 }
 
 - (instancetype)initWithCoder:(NSCoder *)coder {
-    self = [super initWithCoder:coder];
-    if (self) {
-        [self commonInitWithUserAgent:nil allowsInlineMediaPlayback:YES];
-    }
-    return self;
+    // The web view is only ever created in code; decoding goes through the same designated path.
+    (void)coder;
+    return [self initWithUserAgent:nil allowsInlineMediaPlayback:YES];
 }
 
 - (instancetype)initWithUserAgent:(NSString *)userAgent allowsInlineMediaPlayback:(BOOL)allowsInlineMediaPlayback {

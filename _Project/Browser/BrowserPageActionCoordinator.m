@@ -59,6 +59,18 @@ static UIColor *BrowserPageActionTextColor(void) {
     return [self.host browserPageActionCoordinatorCreateNewTabWithRequest:request];
 }
 
+/// After a field was filled: if it looks like a search box, let the host remember it for this site.
+- (void)recordSearchBoxIfNeededInWebView:(BrowserWebView *)webView {
+    NSString *json = [webView stringByEvaluatingJavaScriptFromString:@"(function(){try{return window.__tvb&&window.__tvb.describeSearchBox?window.__tvb.describeSearchBox():'';}catch(error){return '';}})();"];
+    if (json.length == 0) {
+        return;
+    }
+    NSDictionary *descriptor = [NSJSONSerialization JSONObjectWithData:[json dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil];
+    if ([descriptor isKindOfClass:[NSDictionary class]]) {
+        [self.host browserPageActionCoordinatorDidFillSearchBox:descriptor];
+    }
+}
+
 - (void)presentEditableFieldPromptForFieldType:(NSString *)fieldType
                                          point:(CGPoint)point
                                        webView:(BrowserWebView *)webView {
@@ -132,6 +144,7 @@ static UIColor *BrowserPageActionTextColor(void) {
                                                                                   "}"
                                                                                   "if (target.form) { target.form.submit(); }"
                                                                                   "return 'true';", escapedText, escapedText]];
+        [weakSelf recordSearchBoxIfNeededInWebView:webView];
     }];
     UIAlertAction *doneAction = [UIAlertAction actionWithTitle:@"Done"
                                                          style:UIAlertActionStyleDefault
@@ -149,6 +162,7 @@ static UIColor *BrowserPageActionTextColor(void) {
                                                                                       "target.dispatchEvent(new Event('change', { bubbles: true }));"
                                                                                   "}"
                                                                                   "return 'true';", escapedText, escapedText]];
+        [weakSelf recordSearchBoxIfNeededInWebView:webView];
     }];
     [alertController addAction:doneAction];
     if ([testedFormResponse isEqualToString:@"true"]) {
