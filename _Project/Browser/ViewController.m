@@ -13,6 +13,9 @@
 #import "BrowserNavigationService.h"
 #import "BrowserPageActionCoordinator.h"
 #import "BrowserPreferencesStore.h"
+#import "BrowserHandoff.h"
+#import "BrowserSiteSearch.h"
+#import "BrowserWatchHistoryStore.h"
 #import "BrowserRemoteInputController.h"
 #import "BrowserSessionStore.h"
 #import "BrowserTabViewModel.h"
@@ -21,6 +24,8 @@
 #import "BrowserVideoPlaybackCoordinator.h"
 #import "BrowserViewModel.h"
 #import "ViewController.h"
+
+#import <objc/runtime.h>
 
 static NSString * const kBrowserGlobalSelectPressEndedNotification = @"BrowserGlobalSelectPressEndedNotification";
 
@@ -39,6 +44,9 @@ static UIColor *kTextColor(void) {
 @property (nonatomic) BrowserNavigationService *navigationService;
 @property (nonatomic) BrowserPageActionCoordinator *pageActionCoordinator;
 @property (nonatomic) BrowserPreferencesStore *preferencesStore;
+@property (nonatomic) BrowserWatchHistoryStore *watchHistoryStore;
+/// Set when a "continue watching" entry was chosen: jump to this position once its page has loaded.
+@property (nonatomic, copy) NSDictionary *pendingResume;
 @property (nonatomic) BrowserRemoteInputController *remoteInputController;
 @property (nonatomic) BrowserSessionStore *sessionStore;
 @property (nonatomic) BrowserTabCoordinator *tabCoordinator;
@@ -51,8 +59,26 @@ static UIColor *kTextColor(void) {
 /// A page video currently fills the screen (driven by BrowserPageAgent.js).
 @property (nonatomic) BOOL pageVideoActive;
 @property (nonatomic, weak) UILabel *toastLabel;
+/// The voice search prompt while it is on screen. Play/Pause must leave it alone: neither start another search
+/// nor close it.
+@property (nonatomic, weak) UIAlertController *searchPrompt;
 
 @end
+
+/// Removes a block based notification observer when it goes away itself (see presentSearchPromptWithTitle:...).
+@interface BrowserObserverLifetime : NSObject
+@property (nonatomic, strong) id token;
+@end
+
+@implementation BrowserObserverLifetime
+- (void)dealloc {
+    if (_token != nil) {
+        [[NSNotificationCenter defaultCenter] removeObserver:_token];
+    }
+}
+@end
+
+static char kBrowserObserverLifetimeKey;
 
 @implementation ViewController
 
@@ -60,13 +86,17 @@ static UIColor *kTextColor(void) {
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    for (NSNotificationName name in @[UIApplicationDidBecomeActiveNotification, @"BrowserPendingVoiceSearch"]) {
+    for (NSNotificationName name in @[UIApplicationDidBecomeActiveNotification, kBrowserPendingVoiceSearchNotification]) {
         [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(openPendingVoiceSearchIfAny) name:name object:nil];
+    }
+    for (NSNotificationName name in @[UIApplicationDidBecomeActiveNotification, kBrowserPendingContinueNotification]) {
+        [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(openPendingContinueIfAny) name:name object:nil];
     }
     self.definesPresentationContext = YES;
     self.scrollViewAllowBounces = YES;
 
     self.preferencesStore = [BrowserPreferencesStore new];
+    self.watchHistoryStore = [BrowserWatchHistoryStore new];
     [self.preferencesStore ensureUserAgentConsistency];
 
     self.viewModel = [BrowserViewModel new];
@@ -131,6 +161,7 @@ static UIColor *kTextColor(void) {
 - (void)viewDidAppear:(BOOL)animated {
     [super viewDidAppear:animated];
     [self openPendingVoiceSearchIfAny];
+    [self openPendingContinueIfAny];
     [self.tabCoordinator webViewDidAppear];
     if (!self.preferencesStore.dontShowHintsOnLaunch && !self.displayedHintsOnLaunch) {
         [self showHintsAlert];
@@ -379,6 +410,19 @@ static UIColor *kTextColor(void) {
                                                                              message:@""
                                                                       preferredStyle:UIAlertControllerStyleAlert];
 
+    // Voice search first: Play/Pause then Select is the shortest way in.
+    for (NSDictionary *searchTemplate in self.preferencesStore.searchTemplates) {
+        NSString *name = [self nameForSearchTemplate:searchTemplate];
+        if (name.length == 0) {
+            continue;
+        }
+        [alertController addAction:[UIAlertAction actionWithTitle:[NSString stringWithFormat:@"Voice Search %@", name]
+                                                            style:UIAlertActionStyleDefault
+                                                          handler:^(__unused UIAlertAction *action) {
+            [self presentVoiceSearchForTemplate:searchTemplate];
+        }]];
+    }
+
     if (self.webview.request != nil && self.webview.request.URL.absoluteString.length > 0) {
         BOOL videoActive = self.pageVideoActive;
         [alertController addAction:[UIAlertAction actionWithTitle:videoActive ? @"Exit Full Screen Video" : @"Full Screen Video"
@@ -392,19 +436,11 @@ static UIColor *kTextColor(void) {
         }]];
     }
 
-    for (NSDictionary *searchTemplate in self.preferencesStore.searchTemplates) {
-        NSString *name = [searchTemplate[@"name"] isKindOfClass:[NSString class]] ? searchTemplate[@"name"] : @"";
-        if (name.length == 0) {
-            continue;
-        }
-        [alertController addAction:[UIAlertAction actionWithTitle:[NSString stringWithFormat:@"Voice Search %@", name]
+    for (NSDictionary *entry in [self.watchHistoryStore recentEntriesWithLimit:4]) {
+        [alertController addAction:[UIAlertAction actionWithTitle:[self continueWatchingTitleForEntry:entry]
                                                             style:UIAlertActionStyleDefault
                                                           handler:^(__unused UIAlertAction *action) {
-            [self presentSearchPromptWithTitle:[NSString stringWithFormat:@"Search %@", name]
-                                 forgetHandler:nil
-                                       handler:^(NSString *text) {
-                [self searchWithTemplate:searchTemplate keyword:text];
-            }];
+            [self continueWatchingEntry:entry];
         }]];
     }
 
@@ -555,7 +591,7 @@ static UIColor *kTextColor(void) {
 
 - (void)showHintsAlert {
     UIAlertController *alertController = [UIAlertController alertControllerWithTitle:@"Usage Guide"
-                                                                             message:@"Arrows / D-pad move the cursor; push against a screen edge to scroll.\nSelect / A clicks. Quick Menu > Full Screen Video plays the video full screen. After you search a site once, Quick Menu > Search lets you speak the query.\nMenu / B goes back, and leaves full screen video.\nPlay/Pause / X opens the Quick Menu.\nIn full screen: Select pauses, Left/Right skip 10 seconds.\nGamepad: Switch Y / PS square / Xbox X plays the video full screen, L1 back, R1 forward, hold L2 / R2 to move faster."
+                                                                             message:@"Arrows / D-pad move the cursor; push against a screen edge to scroll, or swipe up or down on the remote.\nSelect / A clicks; hold Select for full screen on the video under the pointer (Quick Menu > Full Screen Video does the same). After you search a site once, Quick Menu > Search lets you speak the query.\nMenu / B goes back, and leaves full screen video.\nPlay/Pause / X opens the Quick Menu; hold Play/Pause (or B on a gamepad) for voice search.\nIn full screen: Select pauses, Left/Right skip 10 seconds.\nGamepad: Switch Y / PS square / Xbox X plays the video full screen, L1 back, R1 forward, R3 voice search, hold L2 / R2 to move faster."
                                                                       preferredStyle:UIAlertControllerStyleAlert];
 
     __weak typeof(self) weakSelf = self;
@@ -680,6 +716,10 @@ static UIColor *kTextColor(void) {
     if (webView != self.webview) {
         return;
     }
+    if ([message[@"type"] isEqual:@"watch"]) {
+        [self.watchHistoryStore recordProgress:message];
+        return;
+    }
     // A playing video takes the remote's Play/Pause as a media-session action, so it never
     // arrives as a UIPress. That action is the Quick Menu request on those pages.
     if ([message[@"type"] isEqual:@"media-key"]) {
@@ -733,6 +773,74 @@ static UIColor *kTextColor(void) {
     }
 }
 
+#pragma mark - Continue watching
+
+- (NSString *)continueWatchingTitleForEntry:(NSDictionary *)entry {
+    BOOL finished = [entry[@"finished"] boolValue];
+    NSString *episode = [entry[@"episode"] length] > 0 ? [@" \u00B7 " stringByAppendingString:entry[@"episode"]] : @"";
+    NSInteger position = (NSInteger)[entry[@"position"] doubleValue];
+    NSString *time = (!finished && position > 0) ? [NSString stringWithFormat:@"  %ld:%02ld", (long)(position / 60), (long)(position % 60)] : @"";
+    NSString *next = (finished && [entry[@"next"] length] > 0) ? @"  \u2192 next" : @"";
+    return [NSString stringWithFormat:@"Continue: %@%@%@%@", entry[@"title"] ?: @"", episode, time, next];
+}
+
+/// A Top Shelf item was chosen (SceneDelegate.m stored tvbrowser://continue?url=...&position=...).
+- (void)openPendingContinueIfAny {
+    NSString *stored = [[NSUserDefaults standardUserDefaults] stringForKey:kBrowserPendingContinueKey];
+    if (stored.length == 0) {
+        return;
+    }
+    [[NSUserDefaults standardUserDefaults] removeObjectForKey:kBrowserPendingContinueKey];
+    NSURLComponents *components = [NSURLComponents componentsWithString:stored];
+    NSString *target = nil;
+    double position = 0.0;
+    for (NSURLQueryItem *item in components.queryItems) {
+        if ([item.name isEqualToString:@"url"]) { target = item.value; }
+        if ([item.name isEqualToString:@"position"]) { position = item.value.doubleValue; }
+    }
+    BrowserInputTraceMessage([NSString stringWithFormat:@"top shelf continue %@ at %.0fs", target ?: @"(none)", position]);
+    if (target.length == 0 || ![BrowserWatchHistoryStore recordsHost:[NSURL URLWithString:target].host]) {
+        return;
+    }
+    [self continueWatchingEntry:@{@"url": target, @"position": @(position), @"finished": @NO, @"title": @"", @"next": @""}];
+}
+
+/// Opens the episode that was being watched, at the saved position. A finished episode opens the next one.
+- (void)continueWatchingEntry:(NSDictionary *)entry {
+    BOOL finished = [entry[@"finished"] boolValue];
+    NSString *urlString = (finished && [entry[@"next"] length] > 0) ? entry[@"next"] : entry[@"url"];
+    NSURLRequest *request = [self.navigationService requestForURLString:urlString];
+    BrowserInputTraceMessage([NSString stringWithFormat:@"continue watching %@ at %@ -> %@", entry[@"title"], entry[@"position"], urlString]);
+    if (request == nil) {
+        return;
+    }
+    BOOL resumeInPlace = !(finished && [entry[@"next"] length] > 0);
+    self.pendingResume = resumeInPlace ? @{@"path": request.URL.path ?: @"", @"query": request.URL.query ?: @"",
+                                           @"position": entry[@"position"] ?: @0, @"time": @(CACurrentMediaTime())} : nil;
+    [self.webview loadRequest:request];
+}
+
+- (void)resumePendingWatchIfNeeded {
+    NSDictionary *pending = self.pendingResume;
+    if (pending == nil) {
+        return;
+    }
+    if (CACurrentMediaTime() - [pending[@"time"] doubleValue] > 120.0) {
+        self.pendingResume = nil;
+        return;
+    }
+    NSURL *current = self.webview.request.URL;
+    if (![current.path isEqualToString:pending[@"path"]] || ![(current.query ?: @"") isEqualToString:pending[@"query"]]) {
+        return;
+    }
+    self.pendingResume = nil;
+    double position = [pending[@"position"] doubleValue];
+    BrowserInputTraceMessage([NSString stringWithFormat:@"resume at %.0fs on %@", position, current.path]);
+    if (position > 0.0) {
+        [self.webview evaluateJavaScriptWithoutWaiting:[NSString stringWithFormat:@"window.__tvb&&window.__tvb.resumeAt(%.1f);", position]];
+    }
+}
+
 #pragma mark - Site search
 
 static NSString *BrowserJSONLiteral(id object) {
@@ -771,13 +879,56 @@ static NSString *BrowserJSONLiteral(id object) {
     }];
 }
 
+- (NSString *)nameForSearchTemplate:(NSDictionary *)searchTemplate {
+    return [searchTemplate[@"name"] isKindOfClass:[NSString class]] ? searchTemplate[@"name"] : @"";
+}
+
+- (void)presentVoiceSearchForTemplate:(NSDictionary *)searchTemplate {
+    NSString *name = [self nameForSearchTemplate:searchTemplate];
+    [self presentSearchPromptWithTitle:[NSString stringWithFormat:@"Search %@", name]
+                         forgetHandler:nil
+                               handler:^(NSString *text) {
+        [self searchWithTemplate:searchTemplate keyword:text];
+    }];
+}
+
+/// Hold Play/Pause or press R3: straight to the voice prompt of the default search site.
+- (BOOL)isSearchPromptShowing {
+    return self.searchPrompt != nil && self.searchPrompt.presentingViewController != nil;
+}
+
+- (void)browserRemoteInputControllerOpenVoiceSearch {
+    if (self.pageVideoActive) {
+        return;
+    }
+    if ([self isSearchPromptShowing]) {
+        BrowserInputTraceMessage(@"voice search: prompt already open, ignored");
+        return;
+    }
+    NSDictionary *searchTemplate = self.preferencesStore.searchTemplates.firstObject;
+    if (searchTemplate == nil || self.tabOverviewController.visible) {
+        return;
+    }
+    UIViewController *presented = self.presentedViewController;
+    if (presented != nil) {
+        if (![presented isKindOfClass:[UIAlertController class]]) {
+            return;
+        }
+        [self dismissViewControllerAnimated:NO completion:^{
+            [self presentVoiceSearchForTemplate:searchTemplate];
+        }];
+        return;
+    }
+    [self presentVoiceSearchForTemplate:searchTemplate];
+}
+
 /// A Siri search ("<app name> search" + keyword) leaves the keyword in UserDefaults (BrowserSearchIntent.swift).
 - (void)openPendingVoiceSearchIfAny {
-    NSString *keyword = [[NSUserDefaults standardUserDefaults] stringForKey:@"PendingVoiceSearch"];
+    NSString *keyword = [[NSUserDefaults standardUserDefaults] stringForKey:kBrowserPendingVoiceSearchKey];
     if (keyword.length == 0) {
         return;
     }
-    [[NSUserDefaults standardUserDefaults] removeObjectForKey:@"PendingVoiceSearch"];
+    [[NSUserDefaults standardUserDefaults] removeObjectForKey:kBrowserPendingVoiceSearchKey];
     NSDictionary *searchTemplate = self.preferencesStore.searchTemplates.firstObject;
     BrowserInputTraceMessage([NSString stringWithFormat:@"siri search keyword '%@' template=%@", keyword, searchTemplate[@"name"] ?: @"-"]);
     if (searchTemplate != nil) {
@@ -788,6 +939,18 @@ static NSString *BrowserJSONLiteral(id object) {
 /// Opens the search page of a site straight from a URL template, e.g. https://example.com/search/{query}.
 - (void)searchWithTemplate:(NSDictionary *)searchTemplate keyword:(NSString *)keyword {
     NSString *template = [searchTemplate[@"template"] isKindOfClass:[NSString class]] ? searchTemplate[@"template"] : @"";
+    NSURL *templateURL = [NSURL URLWithString:[template stringByReplacingOccurrencesOfString:@"{query}" withString:@"x"]];
+    if ([BrowserSiteSearch supportsHost:templateURL.host]) {
+        // Sites with known filters: understand "this year's most popular domestic movie" and the like.
+        NSString *base = [NSString stringWithFormat:@"%@://%@", templateURL.scheme ?: @"https", templateURL.host];
+        NSString *smartURL = [BrowserSiteSearch URLStringForSpokenText:keyword baseURLString:base];
+        NSURLRequest *smartRequest = smartURL != nil ? [self.navigationService requestForURLString:smartURL] : nil;
+        BrowserInputTraceMessage([NSString stringWithFormat:@"smart search '%@' -> %@", keyword, smartURL ?: @"(none)"]);
+        if (smartRequest != nil) {
+            [self.webview loadRequest:smartRequest];
+            return;
+        }
+    }
     NSString *encoded = [keyword stringByAddingPercentEncodingWithAllowedCharacters:NSCharacterSet.URLPathAllowedCharacterSet];
     encoded = [encoded stringByReplacingOccurrencesOfString:@"/" withString:@"%2F"];
     NSString *urlString = [template stringByReplacingOccurrencesOfString:@"{query}" withString:encoded ?: @""];
@@ -812,8 +975,10 @@ static NSString *BrowserJSONLiteral(id object) {
     __block NSUInteger lastLength = 0;
     __block NSUInteger changeCounter = 0;
     __block BOOL sawJump = NO;
+    __weak typeof(self) weakSelf = self;
     __weak UIAlertController *weakAlert = alert;
     __block id observer = nil;
+    self.searchPrompt = alert;
 
     void (^fire)(NSString *) = ^(NSString *why) {
         UIAlertController *strongAlert = weakAlert;
@@ -827,7 +992,15 @@ static NSString *BrowserJSONLiteral(id object) {
             [[NSNotificationCenter defaultCenter] removeObserver:observer];
             observer = nil;
         }
-        [strongAlert dismissViewControllerAnimated:YES completion:^{
+        // The keyboard can be a presented screen of its own on top of the alert, and dismissing the alert
+        // itself would then only remove that keyboard. The presenting controller removes everything above it.
+        [strongAlert.textFields.firstObject resignFirstResponder];
+        [weakSelf dismissViewControllerAnimated:YES completion:^{
+            if (weakSelf.presentedViewController != nil) {
+                BrowserInputTraceMessage([NSString stringWithFormat:@"search prompt still presented (%@), dismissing again",
+                                          NSStringFromClass([weakSelf.presentedViewController class])]);
+                [weakSelf dismissViewControllerAnimated:NO completion:nil];
+            }
             handler(text);
         }];
     };
@@ -861,6 +1034,11 @@ static NSString *BrowserJSONLiteral(id object) {
                 }
             });
         }];
+        // The prompt can go away without a search (Back, or another prompt replacing it): tie the observer to the
+        // text field, so that it is removed with it and does not keep the block (and self) alive.
+        BrowserObserverLifetime *lifetime = [BrowserObserverLifetime new];
+        lifetime.token = observer;
+        objc_setAssociatedObject(textField, &kBrowserObserverLifetimeKey, lifetime, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         // Return / Select on the keyboard.
         [textField addAction:[UIAction actionWithHandler:^(__unused UIAction *action) {
             fire(@"return key");
@@ -1186,16 +1364,6 @@ static NSString *BrowserJSONLiteral(id object) {
     [self.webview evaluateJavaScriptWithoutWaiting:script];
 }
 
-- (void)browserRemoteInputControllerScrollPageByViewportFraction:(CGFloat)fraction {
-    if (self.webview == nil || self.pageVideoActive) {
-        return;
-    }
-    CGPoint point = [self.view convertPoint:self.remoteInputController.cursorView.frame.origin toView:self.webview];
-    point.y = MAX(point.y, 1.0);
-    NSString *script = [NSString stringWithFormat:@"window.__tvb&&window.__tvb.page(%0.1f,%0.1f,%0.2f);", point.x, point.y, fraction];
-    [self.webview evaluateJavaScriptWithoutWaiting:script];
-}
-
 - (void)browserRemoteInputControllerFunctionKeyDown {
     [self.webview evaluateJavaScriptWithoutWaiting:@"window.__tvb&&window.__tvb.guard();"];
 }
@@ -1239,6 +1407,10 @@ static NSString *BrowserJSONLiteral(id object) {
 }
 
 - (void)browserRemoteInputControllerHandlePlayPausePress {
+    if ([self isSearchPromptShowing]) {
+        BrowserInputTraceMessage(@"play/pause: voice search prompt open, ignored");
+        return;
+    }
     BrowserInputTraceMessage([NSString stringWithFormat:@"quick menu toggle: presented=%@ window=%d", NSStringFromClass([self.presentedViewController class]) ?: @"-", self.view.window != nil]);
     UIAlertController *alertController = (UIAlertController *)self.presentedViewController;
     if (alertController != nil) {
@@ -1440,6 +1612,7 @@ static NSString *BrowserJSONLiteral(id object) {
     [self.tabCoordinator webViewDidFinishLoad:webView];
     if (webView == self.webview) {
         [self syncPageVideoState];
+        [self resumePendingWatchIfNeeded];
     }
     if (self.tabOverviewController.visible) {
         BrowserTabViewModel *tab = [self.tabCoordinator tabForWebView:webView];

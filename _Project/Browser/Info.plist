@@ -4,6 +4,17 @@
 <dict>
 	<key>CFBundleDevelopmentRegion</key>
 	<string>en</string>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>com.conjeezou.tvbrowser</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>tvbrowser</string>
+			</array>
+		</dict>
+	</array>
 	<key>CFBundleDisplayName</key>
 	<string>&#x5F71;&#x89C6;&#x7F51;</string>
 	<key>CFBundleExecutable</key>

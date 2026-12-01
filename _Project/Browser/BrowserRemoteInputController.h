@@ -23,8 +23,6 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)browserRemoteInputControllerPageVideoSeekBy:(NSTimeInterval)delta;
 - (void)browserRemoteInputControllerPageVideoExit;
 - (void)browserRemoteInputControllerScrollPageByDelta:(CGPoint)delta;
-/// Animated step of `fraction` viewport heights; negative scrolls up.
-- (void)browserRemoteInputControllerScrollPageByViewportFraction:(CGFloat)fraction;
 - (void)browserRemoteInputControllerFunctionKeyDown;
 /// Game mode was switched; `toggleButtonName` is how the connected controller labels the toggle button.
 - (void)browserRemoteInputControllerGameModeDidChange:(BOOL)enabled toggleButtonName:(NSString *)toggleButtonName;
@@ -34,6 +32,8 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)browserRemoteInputControllerGoBack;
 - (void)browserRemoteInputControllerGoForward;
 - (void)browserRemoteInputControllerHandlePlayPausePress;
+/// Opens the voice search prompt of the default search site directly (hold Play/Pause, or R3 on a gamepad).
+- (void)browserRemoteInputControllerOpenVoiceSearch;
 /// Plays the video under the pointer (else the page's main video) full screen.
 - (void)browserRemoteInputControllerEnterPageVideo;
 - (NSString *)browserRemoteInputControllerHoverStateAtCursorPoint:(CGPoint)point;

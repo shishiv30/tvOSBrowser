@@ -724,13 +724,96 @@
 
     // ---- native API (top frame) -------------------------------------------
 
+    // ---- viewing record ------------------------------------------------------
+    // On the sites with a known player page the page reports what is being watched, so the native side
+    // can offer "continue watching". The same structure holds on all of them: /play/<title id>, with the
+    // episode in the query (?id=) and the episode list as a.media-button, the current one marked "active".
+
+    // Keep in sync with BrowserSiteSearch.m (supportsHost:), which holds the same list on the native side.
+    var WATCH_HOSTS = /(^|\.)(kubb\.tv|iyf\.tv)$/i;
+    var lastWatchPost = 0;
+    var lastWatchKey = '';
+
+    function watchSnapshot(video) {
+        var buttons = document.querySelectorAll('a.media-button');
+        var activeIndex = -1;
+        for (var i = 0; i < buttons.length; i++) {
+            if (buttons[i].classList.contains('active')) { activeIndex = i; break; }
+        }
+        var episode = activeIndex >= 0 ? buttons[activeIndex].textContent.trim() : '';
+        var title = (document.title || '').replace(/-?\u514D\u8D39\u5728\u7EBF\u89C2\u770B.*$/, '');
+        if (episode && title.slice(-(episode.length + 1)) === '-' + episode) {
+            title = title.slice(0, title.length - episode.length - 1);
+        }
+        var next = '';
+        if (activeIndex >= 0 && activeIndex < buttons.length - 1 && buttons[activeIndex + 1].getAttribute('href')) {
+            next = new URL(buttons[activeIndex + 1].getAttribute('href'), location.href).href;
+        }
+        var image = document.querySelector('meta[property="og:image"]');
+        return {
+            type: 'watch',
+            url: location.href,
+            title: title,
+            episode: episode,
+            image: image ? image.content : '',
+            next: next,
+            position: video.currentTime || 0,
+            duration: isFinite(video.duration) ? video.duration : 0
+        };
+    }
+
+    // `video` is passed in when the caller has just found it, so the page is not searched twice.
+    function reportWatch(force, video) {
+        if (!isTop || !WATCH_HOSTS.test(location.hostname) || location.pathname.indexOf('/play/') !== 0) { return; }
+        video = video || bestVideo(false);
+        if (!video || !(video.currentTime > 0)) { return; }
+        var time = now();
+        var key = location.pathname + location.search;
+        if (!force && key === lastWatchKey && time - lastWatchPost < 5000) { return; }
+        lastWatchPost = time;
+        lastWatchKey = key;
+        postNative(watchSnapshot(video));
+    }
+
+    if (isTop && WATCH_HOSTS.test(location.hostname)) {
+        setInterval(function () {
+            // Cheap checks first: this runs on every page of the site, but only a visible play page can report.
+            if (document.hidden || location.pathname.indexOf('/play/') !== 0) { return; }
+            var video = bestVideo(true);
+            if (video) { reportWatch(false, video); }
+        }, 5000);
+        ['pause', 'ended'].forEach(function (type) {
+            document.addEventListener(type, function (event) {
+                if (event.target && event.target.tagName === 'VIDEO') { reportWatch(true); }
+            }, true);
+        });
+        document.addEventListener('visibilitychange', function () { if (document.hidden) { reportWatch(true); } });
+    }
+
+    // Jumps to a saved position once the player of this page is ready. Gives up after 40 seconds.
+    var resumeTimer = 0;
+    function resumeAt(seconds) {
+        clearInterval(resumeTimer);
+        var deadline = now() + 40000;
+        var timer = resumeTimer = setInterval(function () {
+            var video = bestVideo(false);
+            if (video && isFinite(video.duration) && video.duration > 0 && video.readyState > 0) {
+                clearInterval(timer);
+                try { video.currentTime = Math.min(Math.max(0, seconds), Math.max(0, video.duration - 1)); } catch (error) {}
+                play(video);
+            } else if (now() > deadline) {
+                clearInterval(timer);
+            }
+        }, 500);
+    }
+
     // ---- site search box ----------------------------------------------------
     // The native side remembers one search box per site. It is described by several attributes so
     // that a small markup change on the site does not lose it.
 
     var NON_TEXT_TYPES = ['password', 'email', 'tel', 'number', 'date', 'datetime', 'datetime-local', 'month',
         'time', 'week', 'url', 'file', 'checkbox', 'radio', 'button', 'submit', 'hidden'];
-    var SEARCH_WORDS = /search|query|keyword|搜索|搜尋|检索|搜一搜/i;
+    var SEARCH_WORDS = /search|query|keyword|\u641C\u7D22|\u641C\u5C0B|\u68C0\u7D22|\u641C\u4E00\u641C/i;
     var SEARCH_NAMES = /^(q|s|k|kw|wd|query|keyword|keywords|searchword|search_query)$/i;
 
     function isTextEntry(element) {
@@ -878,11 +961,11 @@
     T.fullscreenAt = function (x, y) { return fullscreenAt(Number(x), Number(y)); };
     T.scrollBy = function (x, y, dx, dy, smooth) { return scrollBy(Number(x), Number(y), Number(dx), Number(dy), !!smooth); };
     // One "page" step (a fraction of the viewport height), animated.
-    T.page = function (x, y, fraction) { return scrollBy(Number(x), Number(y), 0, Math.round(window.innerHeight * Number(fraction)), true); };
     T.guard = function () { guard(true); return 'ok'; };
     // state: { id: string, b: [17+ values 0..1], a: [lx, ly, rx, ry] } or null when game mode is off.
     T.pad = function (state) { setPad(state, true); return 'ok'; };
     T.state = function () { return T.active ? '1' : '0'; };
+    T.resumeAt = function (seconds) { resumeAt(Number(seconds)); return 'ok'; };
     T.describeSearchBox = function () { return describeSearchBox(); };
     T.searchFill = function (descriptor, text) { return searchFill(descriptor, text); };
 

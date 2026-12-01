@@ -108,6 +108,27 @@ static CGFloat const kBrowserGamepadCursorPointsPerSecond = 320.0;
 static CGFloat const kBrowserGamepadCursorTriggerBoost = 4.5;
 // A stick pushed this far counts as a "press" for seeking in a full screen video and for the top bar.
 static float const kBrowserStickDigitalThreshold = 0.7f;
+/// Holding Play/Pause or Back / B (voice search) or Select (full screen video) this long acts instead of the
+/// short press.
+static CFTimeInterval const kBrowserHoldDuration = 0.6;
+/// Swiping on the remote's touch surface scrolls the page: points of scroll per point of finger movement.
+static CGFloat const kBrowserTouchScrollMultiplier = 2.6;
+/// The finger must travel this far from where it came down before the page starts to scroll; the small
+/// shake of a resting finger is ignored.
+static CGFloat const kBrowserTouchDeadZone = 12.0;
+/// A movement bigger than this in one event is a jump of the pad coordinate, not a finger, and is dropped.
+static CGFloat const kBrowserTouchJump = 240.0;
+/// A touch that starts within this long after an arrow key press or release is part of that click, not a swipe.
+static CFTimeInterval const kBrowserTouchArrowLockout = 0.45;
+/// A swipe has to leave the dead zone within this long of touching down; a finger that creeps there slowly is
+/// resting or aiming for the pad edge, not scrolling.
+static CFTimeInterval const kBrowserTouchSwipeWindow = 0.6;
+/// Share of the collected touch scroll applied on each frame (the rest follows on the next frames).
+static CGFloat const kBrowserTouchScrollFrameShare = 0.4;
+/// After that, a movement smaller than this in one event is noise.
+static CGFloat const kBrowserTouchNoiseFloor = 1.0;
+/// Share of the previous smoothed movement kept in each new one (0 = raw, closer to 1 = smoother and slower).
+static CGFloat const kBrowserTouchSmoothing = 0.25;
 // Holding the − / Create / View button this long switches game mode; a shorter press is the menu key.
 static CFTimeInterval const kBrowserGameModeHoldDuration = 0.7;
 // Unchanged controller state is still re-sent this often, so a freshly loaded page or frame gets it.
@@ -124,12 +145,6 @@ typedef NS_ENUM(NSInteger, BrowserGamepadKind) {
 // Right stick scrolls the page. The dead zone is wide on purpose so a drifting stick stays still.
 static float const kBrowserScrollStickDeadZone = 0.3f;
 static CGFloat const kBrowserScrollStickMaximumPointsPerSecond = 2600.0;
-// Up/Down pressed twice quickly scrolls one step; keeping the second press down keeps scrolling.
-static CFTimeInterval const kBrowserDoublePressInterval = 0.4;
-static CFTimeInterval const kBrowserTapMaximumDuration = 0.3;
-static CGFloat const kBrowserDoublePressScrollFraction = 0.6;
-static CFTimeInterval const kBrowserScrollHoldDelay = 0.4;
-static CGFloat const kBrowserScrollHoldPointsPerSecond = 1500.0;
 
 typedef NS_OPTIONS(NSUInteger, BrowserDirectionMask) {
     BrowserDirectionMaskUp = 1 << 0,
@@ -188,6 +203,19 @@ static NSString *BrowserPressPhaseString(UIPressPhase phase) {
 @property (nonatomic, readwrite) UIPanGestureRecognizer *manualScrollPanRecognizer;
 @property (nonatomic, readwrite, getter=isCursorModeEnabled) BOOL cursorModeEnabled;
 @property (nonatomic) CGPoint lastTouchLocation;
+/// Touch scrolling: where the finger came down, whether it has left the dead zone, and the smoothed movement.
+@property (nonatomic) CGPoint touchOrigin;
+@property (nonatomic) BOOL touchScrollEngaged;
+@property (nonatomic) CGPoint touchSmoothedDelta;
+@property (nonatomic) BOOL touchIgnored;
+/// When the remote's arrow keys were last pressed or released: the finger that clicks the pad edge also
+/// drifts over the touch surface, and that must not scroll the page.
+@property (nonatomic) CFTimeInterval lastRemoteArrowTimestamp;
+@property (nonatomic) CFTimeInterval touchBeganTimestamp;
+/// Touch scrolling is not applied the moment a touch event arrives (they come at uneven times and in steps of
+/// a few points, which made the page shake) but collected here and let out once per frame.
+@property (nonatomic) CGPoint touchPendingScroll;
+@property (nonatomic, strong) CADisplayLink *touchScrollDisplayLink;
 @property (nonatomic) CADisplayLink *manualScrollDisplayLink;
 @property (nonatomic) CGPoint manualScrollVelocity;
 @property (nonatomic) CFTimeInterval manualScrollLastTimestamp;
@@ -195,6 +223,12 @@ static NSString *BrowserPressPhaseString(UIPressPhase phase) {
 @property (nonatomic) CFTimeInterval lastDirectSelectPressTimestamp;
 @property (nonatomic) CFTimeInterval lastFunctionKeyTimestamp;
 @property (nonatomic) BOOL playPauseHoldFired;
+/// Play/Pause is down and has not been decided yet: a release before the hold time is a short press.
+@property (nonatomic) BOOL playPauseArmed;
+@property (nonatomic, strong) NSTimer *playPauseHoldTimer;
+/// Holding Select (confirm) puts the video under the pointer full screen instead of clicking.
+@property (nonatomic, strong) NSTimer *selectHoldTimer;
+@property (nonatomic) BOOL selectHoldFired;
 @property (nonatomic) NSUInteger menuPressSerial;
 @property (nonatomic) BOOL menuLongPressFired;
 @property (nonatomic) CFTimeInterval lastGamepadFullscreenButtonTimestamp;
@@ -220,11 +254,6 @@ static NSString *BrowserPressPhaseString(UIPressPhase phase) {
 @property (nonatomic) NSUInteger optionsPressSerial;
 @property (nonatomic) BOOL optionsLongPressFired;
 @property (nonatomic) BrowserDirectionMask stickDigitalDirections;
-@property (nonatomic) BrowserDirectionMask scrollHoldDirection;
-@property (nonatomic) CFTimeInterval scrollHoldStartTimestamp;
-@property (nonatomic) BrowserDirectionMask lastVerticalTapDirection;
-@property (nonatomic) CFTimeInterval lastVerticalTapEndTimestamp;
-@property (nonatomic) CFTimeInterval verticalPressBeganTimestamp;
 @property (nonatomic) CFTimeInterval lastEdgeScrollFlushTimestamp;
 @property (nonatomic) CADisplayLink *directionalDisplayLink;
 @property (nonatomic) BrowserDirectionMask heldDirections;
@@ -322,10 +351,9 @@ static BrowserDirectionMask BrowserDirectionMaskForDpad(GCControllerDirectionPad
 /// Everything that can move the cursor, in one line.
 - (NSString *)traceState {
     NSMutableString *text = [NSMutableString string];
-    [text appendFormat:@"held=%@ dpad=%@ scrollHold=%@ stickDigital=%@ dirLink=%d stickLink=%d cursorMode=%d gameMode=%d allowed=%d cursor=(%.0f,%.0f)",
+    [text appendFormat:@"held=%@ dpad=%@ stickDigital=%@ dirLink=%d stickLink=%d cursorMode=%d gameMode=%d allowed=%d cursor=(%.0f,%.0f)",
      BrowserDirectionMaskString(self.heldDirections),
      BrowserDirectionMaskString(self.gamepadDpadDirections),
-     BrowserDirectionMaskString(self.scrollHoldDirection),
      BrowserDirectionMaskString(self.stickDigitalDirections),
      self.directionalDisplayLink != nil,
      self.scrollStickDisplayLink != nil,
@@ -413,19 +441,13 @@ static BrowserDirectionMask BrowserDirectionMaskForDpad(GCControllerDirectionPad
             }
         }
     }
-    if (self.scrollHoldDirection != 0 && (expected & self.scrollHoldDirection) == 0) {
-        BrowserInputTrace(@"HEAL scrollHold=%@ has no source", BrowserDirectionMaskString(self.scrollHoldDirection));
-        self.scrollHoldDirection = 0;
-    }
 }
 
 - (void)resetHeldInputWithReason:(NSString *)reason {
     BrowserInputTrace(@"reset(%@) %@", reason, [self traceState]);
     self.heldDirections = 0;
-    self.scrollHoldDirection = 0;
     self.gamepadDpadDirections = 0;
     self.stickDigitalDirections = 0;
-    self.lastVerticalTapDirection = 0;
     [self.activeArrowPresses removeAllObjects];
     [self.ignoredStickPresses removeAllObjects];
     [self stopDirectionalDisplayLinkIfIdle];
@@ -528,6 +550,29 @@ static BrowserDirectionMask BrowserDirectionMaskForDpad(GCControllerDirectionPad
 }
 
 // Batches scroll requests so the page gets at most one script call per flush interval.
+- (void)addTouchScroll:(CGPoint)delta {
+    self.touchPendingScroll = CGPointMake(self.touchPendingScroll.x + delta.x, self.touchPendingScroll.y + delta.y);
+    if (self.touchScrollDisplayLink == nil) {
+        self.touchScrollDisplayLink = [CADisplayLink displayLinkWithTarget:self selector:@selector(handleTouchScrollDisplayLink:)];
+        [self.touchScrollDisplayLink addToRunLoop:[NSRunLoop mainRunLoop] forMode:NSRunLoopCommonModes];
+    }
+}
+
+- (void)handleTouchScrollDisplayLink:(CADisplayLink *)displayLink {
+    CGPoint pending = self.touchPendingScroll;
+    if (fabs(pending.x) < 0.5 && fabs(pending.y) < 0.5) {
+        self.touchPendingScroll = CGPointZero;
+        [displayLink invalidate];
+        self.touchScrollDisplayLink = nil;
+        return;
+    }
+    CGPoint step = CGPointMake(pending.x * kBrowserTouchScrollFrameShare, pending.y * kBrowserTouchScrollFrameShare);
+    self.touchPendingScroll = CGPointMake(pending.x - step.x, pending.y - step.y);
+    if (![self.host browserRemoteInputControllerPageVideoActive]) {
+        [self queuePageScrollByDelta:step];
+    }
+}
+
 - (void)queuePageScrollByDelta:(CGPoint)delta {
     self.pendingEdgeScroll = CGPointMake(self.pendingEdgeScroll.x + delta.x, self.pendingEdgeScroll.y + delta.y);
     CFTimeInterval now = CACurrentMediaTime();
@@ -605,7 +650,7 @@ static BrowserDirectionMask BrowserDirectionMaskForDpad(GCControllerDirectionPad
 }
 
 - (void)stopDirectionalDisplayLinkIfIdle {
-    if (self.heldDirections != 0 || self.scrollHoldDirection != 0) {
+    if (self.heldDirections != 0) {
         return;
     }
     [self.directionalDisplayLink invalidate];
@@ -616,6 +661,9 @@ static BrowserDirectionMask BrowserDirectionMaskForDpad(GCControllerDirectionPad
 // B -> Menu (cancel), X -> Play/Pause (function key). Those arrive through pressesBegan/Ended like
 // the Siri Remote, so only the buttons the system leaves unmapped need handlers here.
 - (void)handleFunctionKey {
+    if ([self.host browserRemoteInputControllerPageVideoActive]) {
+        return;
+    }
     CFTimeInterval now = CACurrentMediaTime();
     if (self.gamepadFullscreenButtonDown || (now - self.lastGamepadFullscreenButtonTimestamp) < 0.4) {
         // The system's Play/Pause press for the full screen button, not a request for the Quick Menu.
@@ -744,6 +792,15 @@ static BrowserDirectionMask BrowserDirectionMaskForDpad(GCControllerDirectionPad
         if (@available(tvOS 14.0, *)) {
             gamepad.buttonOptions.preferredSystemGestureState = GCSystemGestureStateDisabled;
         }
+        // R3 (press the right stick): voice search of the default site.
+        gamepad.rightThumbstickButton.pressedChangedHandler = ^(GCControllerButtonInput *button, float value, BOOL pressed) {
+            (void)button;
+            (void)value;
+            if (pressed && !weakSelf.gameModeEnabled) {
+                BrowserInputTrace(@"gamepad R3: voice search");
+                [weakSelf.host browserRemoteInputControllerOpenVoiceSearch];
+            }
+        };
         gamepad.buttonOptions.pressedChangedHandler = ^(GCControllerButtonInput *button, float value, BOOL pressed) {
             (void)button;
             (void)value;
@@ -1038,10 +1095,8 @@ static CGFloat BrowserScrollStickSpeed(float value) {
 
     // Whatever the controller was doing to the browser stops here.
     self.heldDirections = 0;
-    self.scrollHoldDirection = 0;
     self.gamepadDpadDirections = 0;
     self.stickDigitalDirections = 0;
-    self.lastVerticalTapDirection = 0;
     [self.ignoredStickPresses removeAllObjects];
     [self.activeArrowPresses removeAllObjects];
     [self stopDirectionalDisplayLinkIfIdle];
@@ -1194,7 +1249,7 @@ static NSString *BrowserGamepadNumber(float value) {
     }
 
     [self reconcileHeldDirections];
-    if (self.heldDirections == 0 && self.scrollHoldDirection == 0) {
+    if (self.heldDirections == 0) {
         [self stopDirectionalDisplayLinkIfIdle];
         return;
     }
@@ -1202,7 +1257,6 @@ static NSString *BrowserGamepadNumber(float value) {
 
     if (![self directionalInputAllowed]) {
         self.heldDirections = 0;
-        self.scrollHoldDirection = 0;
         [self stopDirectionalDisplayLinkIfIdle];
         return;
     }
@@ -1215,14 +1269,6 @@ static NSString *BrowserGamepadNumber(float value) {
             [self seekPageVideoForDirectionMask:self.heldDirections];
         }
         [self stopDirectionalDisplayLinkIfIdle];
-        return;
-    }
-
-    if (self.scrollHoldDirection != 0) {
-        if ((CACurrentMediaTime() - self.scrollHoldStartTimestamp) >= kBrowserScrollHoldDelay) {
-            CGFloat sign = self.scrollHoldDirection == BrowserDirectionMaskUp ? -1.0 : 1.0;
-            [self queuePageScrollByDelta:CGPointMake(0.0, sign * kBrowserScrollHoldPointsPerSecond * deltaTime)];
-        }
         return;
     }
 
@@ -1490,14 +1536,19 @@ static NSString *BrowserGamepadNumber(float value) {
     self.menuLongPressFired = NO;
     NSUInteger serial = self.menuPressSerial;
     __weak typeof(self) weakSelf = self;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(kBrowserGameModeHoldDuration * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(kBrowserHoldDuration * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         typeof(self) strongSelf = weakSelf;
         if (strongSelf == nil || strongSelf.menuPressSerial != serial || strongSelf.menuLongPressFired) {
             return;
         }
+        // Only on a plain page: with a menu, the tab overview, the top bar or a full screen video open, Back keeps
+        // its job and acts when it is released.
+        if (![strongSelf idleForHoldGesture]) {
+            return;
+        }
         strongSelf.menuLongPressFired = YES;
-        BrowserInputTrace(@"cancel held -> Apple TV Home");
-        exit(EXIT_SUCCESS);
+        BrowserInputTrace(@"cancel held: voice search");
+        [strongSelf.host browserRemoteInputControllerOpenVoiceSearch];
     });
 }
 
@@ -1591,34 +1642,108 @@ static NSString *BrowserGamepadNumber(float value) {
     }
 }
 
+/// A plain page with nothing on top: no menu, tab overview, top bar, full screen video or game mode. Only then
+/// does a held button do its hold action; otherwise it keeps its normal job.
+- (BOOL)idleForHoldGesture {
+    return !self.gameModeEnabled &&
+        [self.host browserRemoteInputControllerPresentedViewController] == nil &&
+        ![self.host browserRemoteInputControllerTabOverviewVisible] &&
+        ![self.host browserRemoteInputControllerTopBarFocusActive] &&
+        ![self.host browserRemoteInputControllerPageVideoActive];
+}
+
+/// Select went down on a plain page: if it stays down, go full screen on the video under the pointer.
+- (void)armSelectHold {
+    [self.selectHoldTimer invalidate];
+    self.selectHoldTimer = nil;
+    self.selectHoldFired = NO;
+    if (!self.cursorModeEnabled || ![self idleForHoldGesture]) {
+        return;
+    }
+    __weak typeof(self) weakSelf = self;
+    self.selectHoldTimer = [NSTimer scheduledTimerWithTimeInterval:kBrowserHoldDuration repeats:NO block:^(NSTimer *timer) {
+        (void)timer;
+        typeof(self) strongSelf = weakSelf;
+        if (strongSelf == nil) {
+            return;
+        }
+        strongSelf.selectHoldTimer = nil;
+        strongSelf.selectHoldFired = YES;
+        strongSelf.lastDirectSelectPressTimestamp = CACurrentMediaTime();
+        BrowserInputTrace(@"select held: full screen video");
+        [strongSelf.host browserRemoteInputControllerEnterPageVideo];
+    }];
+}
+
+- (void)cancelPlayPauseHoldTimer {
+    [self.playPauseHoldTimer invalidate];
+    self.playPauseHoldTimer = nil;
+}
+
+/// Short press: Quick Menu. Hold for kBrowserHoldDuration: voice search. The decision is made at the
+/// release (or when the hold time is up), because presenting the menu on the way down makes the system cancel
+/// the press, so a hold could never be seen. WKWebView eats this button once a video is in the page; UIApplication
+/// swallows it and calls this first.
 - (void)handleInterceptedPlayPausePhase:(UIPressPhase)phase {
-    if (phase == UIPressPhaseCancelled) {
+    if ([self.host browserRemoteInputControllerPageVideoActive]) {
+        // Full screen video: Play/Pause does nothing here, short or held (the page still undoes the media
+        // toggle the system sends along, so the video is not paused either).
+        if (phase == UIPressPhaseBegan) {
+            [self.host browserRemoteInputControllerFunctionKeyDown];
+        }
+        [self cancelPlayPauseHoldTimer];
+        self.playPauseArmed = NO;
         self.playPauseHoldFired = NO;
+        return;
+    }
+    if (phase == UIPressPhaseCancelled) {
+        BOOL wasArmed = self.playPauseArmed;
+        [self cancelPlayPauseHoldTimer];
+        self.playPauseArmed = NO;
+        self.playPauseHoldFired = NO;
+        if (wasArmed) {
+            BrowserInputTrace(@"play/pause cancelled before the hold time: Quick Menu");
+            [self handleFunctionKey];
+        }
         return;
     }
     if (phase == UIPressPhaseBegan) {
         // The system also sends this button to the page as a media toggle; let the page undo it.
         [self.host browserRemoteInputControllerFunctionKeyDown];
-        // Opens the moment the button goes down. Waiting for the release missed presses
-        // whose release was never delivered, and WKWebView eats the press entirely once a
-        // video is in the page. UIApplication swallows it and calls this before that.
+        [self cancelPlayPauseHoldTimer];
         self.playPauseHoldFired = NO;
-        UIViewController *presented = [self.host browserRemoteInputControllerPresentedViewController];
-        BOOL overlayOwnsKey = [self.host browserRemoteInputControllerTabOverviewVisible] ||
-            (presented != nil && ![presented isKindOfClass:[UIAlertController class]]);
-        if (!overlayOwnsKey) {
-            self.playPauseHoldFired = YES;
-            BrowserInputTrace(@"play/pause down: Quick Menu");
-            [self handleFunctionKey];
+        self.playPauseArmed = NO;
+        if ([self idleForHoldGesture]) {
+            self.playPauseArmed = YES;
+            __weak typeof(self) weakSelf = self;
+            self.playPauseHoldTimer = [NSTimer scheduledTimerWithTimeInterval:kBrowserHoldDuration repeats:NO block:^(NSTimer *timer) {
+                (void)timer;
+                typeof(self) strongSelf = weakSelf;
+                if (strongSelf == nil || !strongSelf.playPauseArmed) {
+                    return;
+                }
+                strongSelf.playPauseArmed = NO;
+                strongSelf.playPauseHoldFired = YES;
+                strongSelf.playPauseHoldTimer = nil;
+                BrowserInputTrace(@"play/pause held: voice search");
+                [strongSelf.host browserRemoteInputControllerOpenVoiceSearch];
+            }];
         }
         return;
     }
     if (phase != UIPressPhaseEnded) {
         return;
     }
+    [self cancelPlayPauseHoldTimer];
     if (self.playPauseHoldFired) {
-        // The press already acted when it went down; the release must not act a second time.
+        // The hold already acted; the release must not act a second time.
         self.playPauseHoldFired = NO;
+        return;
+    }
+    if (self.playPauseArmed) {
+        self.playPauseArmed = NO;
+        BrowserInputTrace(@"play/pause short press: Quick Menu");
+        [self handleFunctionKey];
         return;
     }
     if ([self.host browserRemoteInputControllerTopBarFocusActive]) {
@@ -1665,6 +1790,10 @@ static NSString *BrowserGamepadNumber(float value) {
         [self handleInterceptedPlayPausePhase:UIPressPhaseBegan];
     }
 
+    if (press.type == UIPressTypeSelect) {
+        [self armSelectHold];
+    }
+
     // One event can carry several arrows (a diagonal); every one of them has to be tracked.
     BOOL handledArrow = NO;
     for (UIPress *candidate in presses) {
@@ -1700,9 +1829,20 @@ static NSString *BrowserGamepadNumber(float value) {
     return NO;
 }
 
+/// The finger that clicks an edge of the pad also drifts over the touch surface: from now on that touch must not
+/// scroll the page, and what is still being let out is dropped. Controller D-pads have no touch surface.
+- (void)noteRemoteArrowActivity {
+    if (self.gamepadDpadDirections == 0) {
+        self.lastRemoteArrowTimestamp = CACurrentMediaTime();
+        self.touchIgnored = YES;
+        self.touchPendingScroll = CGPointZero;
+    }
+}
+
 /// A direction went down: remote arrow, keyboard arrow or controller D-pad.
 - (void)beginDirection:(BrowserDirectionMask)direction {
     BrowserInputTrace(@"begin %@ (held=%@)", BrowserDirectionMaskString(direction), BrowserDirectionMaskString(self.heldDirections));
+    [self noteRemoteArrowActivity];
     if ([self.host browserRemoteInputControllerPageVideoActive]) {
         if (self.heldDirections == 0) {
             self.cursorHoldStartTimestamp = CACurrentMediaTime();
@@ -1712,22 +1852,6 @@ static NSString *BrowserGamepadNumber(float value) {
         [self seekPageVideoForDirectionMask:direction];
         [self ensureDirectionalDisplayLink];
         return;
-    }
-
-    BOOL vertical = direction == BrowserDirectionMaskUp || direction == BrowserDirectionMaskDown;
-    if (vertical && self.cursorModeEnabled) {
-        CFTimeInterval now = CACurrentMediaTime();
-        self.verticalPressBeganTimestamp = now;
-        if (self.lastVerticalTapDirection == direction &&
-            (now - self.lastVerticalTapEndTimestamp) < kBrowserDoublePressInterval) {
-            // Second quick press in the same direction: scroll instead of moving the cursor.
-            self.scrollHoldDirection = direction;
-            self.scrollHoldStartTimestamp = now;
-            CGFloat sign = direction == BrowserDirectionMaskUp ? -1.0 : 1.0;
-            [self.host browserRemoteInputControllerScrollPageByViewportFraction:sign * kBrowserDoublePressScrollFraction];
-            [self ensureDirectionalDisplayLink];
-            return;
-        }
     }
 
     if (direction == BrowserDirectionMaskUp && [self shouldActivateTopBarForUpPress]) {
@@ -1754,19 +1878,7 @@ static NSString *BrowserGamepadNumber(float value) {
 
 - (void)endDirection:(BrowserDirectionMask)direction {
     BrowserInputTrace(@"end %@ (held=%@)", BrowserDirectionMaskString(direction), BrowserDirectionMaskString(self.heldDirections));
-    CFTimeInterval now = CACurrentMediaTime();
-    BOOL vertical = direction == BrowserDirectionMaskUp || direction == BrowserDirectionMaskDown;
-    BOOL wasScrolling = direction == self.scrollHoldDirection;
-    if (wasScrolling) {
-        self.scrollHoldDirection = 0;
-    }
-    // A short press arms the double press; after a scroll step every further quick press scrolls again.
-    if (vertical && (wasScrolling || (now - self.verticalPressBeganTimestamp) < kBrowserTapMaximumDuration)) {
-        self.lastVerticalTapDirection = direction;
-        self.lastVerticalTapEndTimestamp = now;
-    } else {
-        self.lastVerticalTapDirection = 0;
-    }
+    [self noteRemoteArrowActivity];
     self.heldDirections &= ~direction;
     [self stopDirectionalDisplayLinkIfIdle];
 }
@@ -1775,6 +1887,11 @@ static NSString *BrowserGamepadNumber(float value) {
     (void)event;
     for (UIPress *press in presses) {
         BrowserInputTrace(@"press cancelled %p %@", press, BrowserPressTypeString(press.type));
+        if (press.type == UIPressTypeSelect) {
+            [self.selectHoldTimer invalidate];
+            self.selectHoldTimer = nil;
+            self.selectHoldFired = NO;
+        }
         if (press.type == UIPressTypePlayPause) {
             [self handleInterceptedPlayPausePhase:UIPressPhaseCancelled];
         }
@@ -1785,11 +1902,7 @@ static NSString *BrowserGamepadNumber(float value) {
         }
         BrowserDirectionMask direction = [self directionMaskForPressType:press.type];
         self.heldDirections &= ~direction;
-        if (direction != 0 && direction == self.scrollHoldDirection) {
-            self.scrollHoldDirection = 0;
-        }
     }
-    self.lastVerticalTapDirection = 0;
     [self stopDirectionalDisplayLinkIfIdle];
 }
 
@@ -1826,6 +1939,17 @@ static NSString *BrowserGamepadNumber(float value) {
     if (press.type == UIPressTypePlayPause) {
         [self handleInterceptedPlayPausePhase:UIPressPhaseEnded];
         return YES;
+    }
+    if (press.type == UIPressTypeSelect) {
+        [self.selectHoldTimer invalidate];
+        self.selectHoldTimer = nil;
+        if (self.selectHoldFired) {
+            // The hold already went full screen; the release must not click, and the fallback paths
+            // (global select, gamepad confirm) must see it as handled.
+            self.selectHoldFired = NO;
+            self.lastDirectSelectPressTimestamp = CACurrentMediaTime();
+            return YES;
+        }
     }
     if (press.type == UIPressTypeMenu || press.type == UIPressTypePlayPause || press.type == UIPressTypeSelect) {
         BrowserInputTrace(@"root ended %@ count=%lu topBar=%d presented=%@", BrowserPressTypeString(press.type), (unsigned long)presses.count,
@@ -1935,22 +2059,72 @@ static NSString *BrowserGamepadNumber(float value) {
     }
 
     for (UITouch *touch in touches) {
-        UIScrollView *activeScrollView = [self.host browserRemoteInputControllerActiveScrollView];
-        UIView *targetView = activeScrollView ?: self.rootView;
-        CGPoint location = [touch locationInView:targetView];
+        // Measured in the root view, which never scrolls. In the page's scroll view the finger position
+        // shifts by the scroll offset itself, so scrolling by a swipe fed back into the next movement
+        // and jumped by thousands of points.
+        CGPoint location = [touch locationInView:self.rootView];
 
+        // A vertical swipe scrolls the page (the content follows the finger); only the arrow keys move the
+        // pointer. A swipe that is not steeper than 45 degrees above the horizontal is an accidental touch and
+        // does nothing, and so is every swipe that starts and stays inside the dead zone.
         if (self.lastTouchLocation.x == -1 && self.lastTouchLocation.y == -1) {
             self.lastTouchLocation = location;
+            self.touchOrigin = location;
+            self.touchScrollEngaged = NO;
+            CFTimeInterval beganAt = CACurrentMediaTime();
+            self.touchBeganTimestamp = beganAt;
+            self.touchIgnored = (self.heldDirections != 0 && self.gamepadDpadDirections == 0) ||
+                (beganAt - self.lastRemoteArrowTimestamp) < kBrowserTouchArrowLockout;
+            if (self.touchIgnored) {
+                BrowserInputTrace(@"touch ignored: part of an arrow key click");
+            }
+            self.touchSmoothedDelta = CGPointZero;
         } else {
-            CGFloat xDiff = location.x - self.lastTouchLocation.x;
             CGFloat yDiff = location.y - self.lastTouchLocation.y;
+            CGFloat xDiff = location.x - self.lastTouchLocation.x;
+            CGPoint previousLocation = self.lastTouchLocation;
             self.lastTouchLocation = location;
+            if (fabs(xDiff) > kBrowserTouchJump || fabs(yDiff) > kBrowserTouchJump) {
+                // A jump this big in one event is not a finger movement; following it would throw the page.
+                BrowserInputTrace(@"touch jump ignored from=(%.0f,%.0f) to=(%.0f,%.0f)", previousLocation.x, previousLocation.y, location.x, location.y);
+                self.touchSmoothedDelta = CGPointZero;
+                break;
+            }
+            if (self.touchIgnored) {
+                break;
+            }
+            if (!self.touchScrollEngaged) {
+                // Dead zone around the touch-down point: nothing happens until the finger really leaves it.
+                CGFloat dx = location.x - self.touchOrigin.x;
+                CGFloat dy = location.y - self.touchOrigin.y;
+                if (hypot(dx, dy) < kBrowserTouchDeadZone) {
+                    break;
+                }
+                if ((CACurrentMediaTime() - self.touchBeganTimestamp) > kBrowserTouchSwipeWindow) {
+                    self.touchIgnored = YES;
+                    BrowserInputTrace(@"touch ignored: too slow to be a swipe");
+                    break;
+                }
+                // The direction is decided once, where the finger leaves the dead zone.
+                if (fabs(dy) <= fabs(dx)) {
+                    self.touchIgnored = YES;
+                    BrowserInputTrace(@"touch ignored: elevation %.0f degrees is not steeper than 45", atan2(fabs(dy), fabs(dx)) * 180.0 / M_PI);
+                    break;
+                }
+                self.touchScrollEngaged = YES;
+                break;
+            }
+            if (fabs(yDiff) < kBrowserTouchNoiseFloor) { yDiff = 0.0; }
+            CGFloat smoothedY = self.touchSmoothedDelta.y * kBrowserTouchSmoothing + yDiff * (1.0 - kBrowserTouchSmoothing);
+            self.touchSmoothedDelta = CGPointMake(0.0, smoothedY);
             CFTimeInterval now = CACurrentMediaTime();
             if ((now - self.lastTouchTraceTimestamp) >= kBrowserInputTraceSnapshotInterval) {
                 self.lastTouchTraceTimestamp = now;
-                BrowserInputTrace(@"touch moves cursor type=%ld delta=(%.1f,%.1f) count=%lu", (long)touch.type, xDiff, yDiff, (unsigned long)touches.count);
+                BrowserInputTrace(@"touch scrolls page type=%ld dy=%.1f smoothed=%.1f", (long)touch.type, yDiff, smoothedY);
             }
-            [self moveCursorByDelta:CGPointMake(xDiff, yDiff)];
+            if (smoothedY != 0.0) {
+                [self addTouchScroll:CGPointMake(0.0, smoothedY * kBrowserTouchScrollMultiplier)];
+            }
         }
         break;
     }
