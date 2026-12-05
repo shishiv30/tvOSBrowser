@@ -113,9 +113,10 @@ static float const kBrowserStickDigitalThreshold = 0.7f;
 static CFTimeInterval const kBrowserHoldDuration = 0.6;
 /// Swiping on the remote's touch surface scrolls the page: points of scroll per point of finger movement.
 static CGFloat const kBrowserTouchScrollMultiplier = 2.6;
-/// The finger must travel this far from where it came down before the page starts to scroll; the small
-/// shake of a resting finger is ignored.
-static CGFloat const kBrowserTouchDeadZone = 12.0;
+/// The finger must travel this far from where it came down before the page starts to scroll. Small movements
+/// around the touch-down point (a resting or rolling thumb in the middle of the pad) never scroll. In root view
+/// points on the 1920 x 1080 screen; a full swipe across the pad covers several hundred.
+static CGFloat const kBrowserTouchDeadZone = 60.0;
 /// A movement bigger than this in one event is a jump of the pad coordinate, not a finger, and is dropped.
 static CGFloat const kBrowserTouchJump = 240.0;
 /// A touch that starts within this long after an arrow key press or release is part of that click, not a swipe.
@@ -740,8 +741,14 @@ static BrowserDirectionMask BrowserDirectionMaskForDpad(GCControllerDirectionPad
         // Game mode: every button transition goes to the page the moment it happens. Polling alone
         // (once per frame) could miss a tap that starts and ends between two frames.
         gamepad.valueChangedHandler = ^(GCExtendedGamepad *changedGamepad, GCControllerElement *element) {
-            (void)changedGamepad;
-            (void)element;
+            [weakSelf.host browserRemoteInputControllerSyncGamepadUIKitInput];
+            // Some controllers (Switch Pro / Joy-Con) do not always call the shoulder buttons' own
+            // handlers; read the shoulders here too. gamepadShoulderForward ignores repeats.
+            if (element == changedGamepad.leftShoulder) {
+                [weakSelf gamepadShoulderForward:NO pressed:changedGamepad.leftShoulder.isPressed];
+            } else if (element == changedGamepad.rightShoulder) {
+                [weakSelf gamepadShoulderForward:YES pressed:changedGamepad.rightShoulder.isPressed];
+            }
             [weakSelf sendGamepadStateOnlyIfButtonsChanged:YES];
         };
         // Confirm normally arrives as the Select press tvOS derives from this button. That press is
@@ -755,17 +762,13 @@ static BrowserDirectionMask BrowserDirectionMaskForDpad(GCControllerDirectionPad
         gamepad.leftShoulder.pressedChangedHandler = ^(GCControllerButtonInput *button, float value, BOOL pressed) {
             (void)button;
             (void)value;
-            if (pressed) {
-                [weakSelf navigateHistoryForward:NO];
-            }
+            [weakSelf gamepadShoulderForward:NO pressed:pressed];
         };
         gamepad.leftTrigger.pressedChangedHandler = nil;
         gamepad.rightShoulder.pressedChangedHandler = ^(GCControllerButtonInput *button, float value, BOOL pressed) {
             (void)button;
             (void)value;
-            if (pressed) {
-                [weakSelf navigateHistoryForward:YES];
-            }
+            [weakSelf gamepadShoulderForward:YES pressed:pressed];
         };
         // Cancel: same fallback as confirm, for the Menu press tvOS derives from this button.
         gamepad.buttonB.pressedChangedHandler = ^(GCControllerButtonInput *button, float value, BOOL pressed) {
@@ -1466,9 +1469,24 @@ static NSString *BrowserGamepadNumber(float value) {
     [self.host browserRemoteInputControllerEnterPageVideo];
 }
 
+/// L1 / L / LB goes back, R1 / R / RB goes forward, once per press whichever callback reports it.
+- (void)gamepadShoulderForward:(BOOL)forward pressed:(BOOL)pressed {
+    static BOOL leftDown = NO;
+    static BOOL rightDown = NO;
+    BOOL *down = forward ? &rightDown : &leftDown;
+    if (pressed == *down) {
+        return;
+    }
+    *down = pressed;
+    if (pressed) {
+        [self navigateHistoryForward:forward];
+    }
+}
+
 - (void)navigateHistoryForward:(BOOL)forward {
+    UIViewController *presented = [self.host browserRemoteInputControllerPresentedViewController];
     BOOL blocked = self.gameModeEnabled ||
-        [self.host browserRemoteInputControllerPresentedViewController] != nil ||
+        (presented != nil && !presented.isBeingDismissed) ||
         [self.host browserRemoteInputControllerTabOverviewVisible];
     BrowserInputTrace(@"gamepad history %@ blocked=%d", forward ? @"forward" : @"back", blocked);
     if (blocked) {
@@ -1510,8 +1528,8 @@ static NSString *BrowserGamepadNumber(float value) {
     });
 }
 
-/// Short press of Menu / B. Closes the current overlay or fullscreen video. History back is a
-/// separate command (Quick Menu, or the gamepad shoulder buttons).
+/// Short press of Menu / B. Closes the current overlay or fullscreen video; on a plain page it opens
+/// search. History back is a separate command (Quick Menu, or the gamepad shoulder buttons).
 - (void)performCancelAction {
     if ([self.host browserRemoteInputControllerTopBarFocusActive]) {
         [self.host browserRemoteInputControllerDeactivateTopBarFocus];
@@ -1528,28 +1546,18 @@ static NSString *BrowserGamepadNumber(float value) {
     }
     if ([self.host browserRemoteInputControllerPageVideoActive]) {
         [self.host browserRemoteInputControllerPageVideoExit];
+        return;
+    }
+    if (!self.gameModeEnabled) {
+        BrowserInputTrace(@"cancel on a plain page: search");
+        [self.host browserRemoteInputControllerOpenSearch];
     }
 }
 
+/// Back / B has no hold action: holding it can make tvOS leave the app.
 - (void)noteCancelPressBegan {
     self.menuPressSerial += 1;
     self.menuLongPressFired = NO;
-    NSUInteger serial = self.menuPressSerial;
-    __weak typeof(self) weakSelf = self;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(kBrowserHoldDuration * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        typeof(self) strongSelf = weakSelf;
-        if (strongSelf == nil || strongSelf.menuPressSerial != serial || strongSelf.menuLongPressFired) {
-            return;
-        }
-        // Only on a plain page: with a menu, the tab overview, the top bar or a full screen video open, Back keeps
-        // its job and acts when it is released.
-        if (![strongSelf idleForHoldGesture]) {
-            return;
-        }
-        strongSelf.menuLongPressFired = YES;
-        BrowserInputTrace(@"cancel held: voice search");
-        [strongSelf.host browserRemoteInputControllerOpenVoiceSearch];
-    });
 }
 
 - (void)noteCancelPressEnded {
@@ -1657,7 +1665,12 @@ static NSString *BrowserGamepadNumber(float value) {
     [self.selectHoldTimer invalidate];
     self.selectHoldTimer = nil;
     self.selectHoldFired = NO;
-    if (!self.cursorModeEnabled || ![self idleForHoldGesture]) {
+    // In full screen video the hold leaves full screen; on a plain page it enters it.
+    BOOL videoActive = [self.host browserRemoteInputControllerPageVideoActive];
+    BOOL plainPage = self.cursorModeEnabled && [self idleForHoldGesture];
+    BOOL fullScreenIdle = videoActive && !self.gameModeEnabled &&
+        [self.host browserRemoteInputControllerPresentedViewController] == nil;
+    if (!plainPage && !fullScreenIdle) {
         return;
     }
     __weak typeof(self) weakSelf = self;
@@ -1670,8 +1683,13 @@ static NSString *BrowserGamepadNumber(float value) {
         strongSelf.selectHoldTimer = nil;
         strongSelf.selectHoldFired = YES;
         strongSelf.lastDirectSelectPressTimestamp = CACurrentMediaTime();
-        BrowserInputTrace(@"select held: full screen video");
-        [strongSelf.host browserRemoteInputControllerEnterPageVideo];
+        if ([strongSelf.host browserRemoteInputControllerPageVideoActive]) {
+            BrowserInputTrace(@"select held: leave full screen video");
+            [strongSelf.host browserRemoteInputControllerPageVideoExit];
+        } else {
+            BrowserInputTrace(@"select held: full screen video");
+            [strongSelf.host browserRemoteInputControllerEnterPageVideo];
+        }
     }];
 }
 
@@ -1680,9 +1698,8 @@ static NSString *BrowserGamepadNumber(float value) {
     self.playPauseHoldTimer = nil;
 }
 
-/// Short press: Quick Menu. Hold for kBrowserHoldDuration: voice search. The decision is made at the
-/// release (or when the hold time is up), because presenting the menu on the way down makes the system cancel
-/// the press, so a hold could never be seen. WKWebView eats this button once a video is in the page; UIApplication
+/// Play/Pause opens the Quick Menu on release (presenting it on the way down makes the system cancel
+/// the press). WKWebView eats this button once a video is in the page; UIApplication
 /// swallows it and calls this first.
 - (void)handleInterceptedPlayPausePhase:(UIPressPhase)phase {
     if ([self.host browserRemoteInputControllerPageVideoActive]) {
@@ -1713,22 +1730,8 @@ static NSString *BrowserGamepadNumber(float value) {
         [self cancelPlayPauseHoldTimer];
         self.playPauseHoldFired = NO;
         self.playPauseArmed = NO;
-        if ([self idleForHoldGesture]) {
-            self.playPauseArmed = YES;
-            __weak typeof(self) weakSelf = self;
-            self.playPauseHoldTimer = [NSTimer scheduledTimerWithTimeInterval:kBrowserHoldDuration repeats:NO block:^(NSTimer *timer) {
-                (void)timer;
-                typeof(self) strongSelf = weakSelf;
-                if (strongSelf == nil || !strongSelf.playPauseArmed) {
-                    return;
-                }
-                strongSelf.playPauseArmed = NO;
-                strongSelf.playPauseHoldFired = YES;
-                strongSelf.playPauseHoldTimer = nil;
-                BrowserInputTrace(@"play/pause held: voice search");
-                [strongSelf.host browserRemoteInputControllerOpenVoiceSearch];
-            }];
-        }
+        // No hold action: on a plain page the release opens the Quick Menu straight away.
+        self.playPauseArmed = [self idleForHoldGesture];
         return;
     }
     if (phase != UIPressPhaseEnded) {

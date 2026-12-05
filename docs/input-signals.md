@@ -1,6 +1,6 @@
 # How the Browser Receives System Input
 
-tvOS does not give each device its own UI. The system first turns devices into a few event types, and the browser folds those events into one set of logical keys: move the pointer, confirm, cancel, menu, scroll, and history back and forward.
+tvOS does not give each device its own UI. The system first turns devices into a few event types, and the browser folds those events into one set of logical keys: move the pointer, confirm, cancel, search, menu, scroll, and history back and forward.
 
 There are two entry points, both on the main thread:
 
@@ -22,11 +22,11 @@ The Siri Remote and the older Apple TV remote use presses and touches. They do n
 
 Arrow keys are `UIPressTypeUpArrow` through `UIPressTypeRightArrow`. A press starts moving the pointer; holding it makes the pointer faster. A second quick press up or down scrolls the page instead. When the pointer is at the top edge, Up moves focus to the top bar.
 
-Select is confirm. On release it clicks the element under the pointer. The click is only a click; it does not enter fullscreen.
+Select is confirm. On release it clicks the element under the pointer. A short click is only a click; it does not enter fullscreen. Holding Select for 0.6 seconds toggles video fullscreen: on a page it plays the video under the pointer fullscreen, and in video fullscreen it leaves fullscreen. The release after a hold does not click.
 
-Menu is cancel. While browsing it goes back, and when there is no history it asks whether to quit. In video fullscreen it leaves fullscreen and the video keeps playing in the page. `sendEvent:` intercepts Menu when nothing is presented, so the system does not treat it as leaving the app.
+Menu (Back) is cancel, and on a plain page it is search. It closes the top bar, the tab overview or a presented UI first. In video fullscreen it leaves fullscreen and the video keeps playing in the page. Otherwise it opens search: voice search of the default site, or the URL / search box when no site is set. It never goes back in history and never asks to quit; use Quick Menu > Go Back, and the TV button to leave the app. Back has no hold action. `sendEvent:` intercepts Menu (except in Game Mode), so the system does not treat it as leaving the app.
 
-Play/Pause is the menu key. It opens the Quick Menu on press. With no video it is `UIPressTypePlayPause`, intercepted in `sendEvent:` without waiting for release, because some presses never get a matching release. When the page has video, the system no longer sends this press. It delivers the key to the page's `navigator.mediaSession`. The page script notifies native code with a `media-key` message, which opens the same menu. See `docs/play-pause-quick-menu.md`.
+Play/Pause is the menu key. It opens the Quick Menu on release; it has no hold action. With no video it is `UIPressTypePlayPause`, intercepted in `sendEvent:` without waiting for release, because some presses never get a matching release. When the page has video, the system no longer sends this press. It delivers the key to the page's `navigator.mediaSession`. The page script notifies native code with a `media-key` message, which opens the same menu. See `docs/play-pause-quick-menu.md`.
 
 The touch surface is `UITouchTypeIndirect`. With pointer mode on, touch movement moves the pointer. With pointer mode off and focus on the page, the same swipe scrolls the page, with a little inertia. While the top bar or the tab overview is showing, touches do not move the pointer.
 
@@ -47,7 +47,7 @@ The system also translates the d-pad and sticks into arrow presses. `arrowPressI
 | D-pad, left stick | Move the pointer. Holding L2 or R2 speeds it up |
 | Right stick | Scroll the page |
 | A | Confirm. The Select press the system synthesizes is unreliable, so the button press clicks again; whichever arrives first wins |
-| B | Cancel. The button is the source of truth and fills in a Menu press that may have been lost |
+| B | Cancel, the same as the remote's Back: close a menu, leave fullscreen, or open search on a plain page. The button is the source of truth and fills in a Menu press that may have been lost |
 | Right face button (Xbox Y, PS triangle, Switch X) | Quick Menu. The system translates it into play/pause, and that press is ignored |
 | Left face button (Xbox X, PS square, Switch Y) | Fullscreen the video under the pointer. The following play/pause press is ignored for 0.4 seconds |
 | L1 / LB | History back |
@@ -69,11 +69,11 @@ Device differences end in `BrowserRemoteInputController`. After that, only these
 
 - Move the pointer, or move focus by direction while in focus mode
 - Confirm: click the element at the pointer
-- Cancel: go back, exit fullscreen, or ask to quit when there is no history
+- Cancel: close a menu or the top bar, exit fullscreen, or open search on a plain page
 - Menu: open or close the Quick Menu
 - Scroll the page
 - History forward and back
-- In video fullscreen: left and right seek, confirm pauses or plays
+- In video fullscreen: left and right seek, confirm pauses or plays, holding confirm leaves fullscreen
 
 When the top bar has focus, the tab overview is open, or a non-alert UI is presented, those surfaces handle the actions and the page pointer does not move.
 
@@ -105,8 +105,9 @@ There is no touch-click command. Confirm comes from Select on the press channel.
 | Up or Down pressed again in the same direction within 0.4 seconds | Scroll about 0.6 of a screen; holding continues the scroll |
 | Left / Right in video fullscreen | Seek back or forward 10 seconds; holding seeks continuously |
 | Select, released | Click the element under the pointer. If the top bar is focused, give it to the top bar |
-| Menu, intercepted on press, performed on release | Leave the top bar, close the tab overview or a presented UI, exit video fullscreen, otherwise go back; ask to quit when there is no history |
-| Play/Pause, pressed | Open the Quick Menu. Release does not run it a second time. In the native fullscreen player it pauses or plays instead |
+| Select, held 0.6 seconds | Pointer mode on, plain page: fullscreen the video under the pointer. In video fullscreen: leave fullscreen. The release does not click |
+| Menu, intercepted on press, performed on release | Leave the top bar, close the tab overview or a presented UI, exit video fullscreen, otherwise open search. No hold action |
+| Play/Pause, released | Open the Quick Menu. No hold action. In the native fullscreen player it pauses or plays instead |
 | A character with `press.key`, pointer mode off | Insert it into the current text field |
 | Delete / Backspace, pointer mode off | Delete one character |
 | Arrow presses from a gamepad (d-pad or stick moving, or just moved) | Drop them. The same action is already handled by `GCController` |
@@ -124,7 +125,7 @@ Attached only to `GCExtendedGamepad`. Micro gamepads do not get these callbacks.
 | L2 / R2 travel | Raise d-pad and left-stick pointer speed up to about 4.5x. No separate press command |
 | Right stick, deflection above 0.3 | Scroll the page by deflection |
 | A, 0.12 seconds after release | Click if no Select press already clicked in that window |
-| B, 0.12 seconds after release | Run cancel if no Menu press was already handled in that window |
+| B, 0.12 seconds after release | Run cancel (close, leave fullscreen, or search) if no Menu press was already handled in that window |
 | L1 / LB, pressed | History back |
 | R1 / RB, pressed | History forward |
 | Right face button (Xbox Y, PS triangle, Switch X), pressed | Open the Quick Menu |
@@ -143,14 +144,15 @@ These features are triggered by the commands above, or by an item in the Quick M
 
 | Feature | How to use it |
 | --- | --- |
-| Move the pointer and click | Arrows or touch move the pointer. Select or A clicks. A click does not enter fullscreen on its own |
+| Move the pointer and click | Arrows or touch move the pointer. Select or A clicks. A short click does not enter fullscreen; holding Select does |
+| Search | Back (Menu) or gamepad B on a plain page. Gamepad R3 also starts voice search |
 | Move focus with the arrows | With pointer mode off, the arrows move between focusable elements |
 | Scroll | Double-tap Up/Down, right stick, pointer at the screen edge, or a touch-surface swipe with pointer mode off |
-| Back and forward | Cancel goes back. The Quick Menu has back and forward. Gamepad L1 goes back, R1 goes forward |
+| Back and forward | The Quick Menu has back and forward. Gamepad L1 goes back, R1 goes forward. Cancel does not go back |
 | Open a URL or search with Google | Quick Menu |
 | Reload | Quick Menu |
 | Show or hide the top bar | Press Up with the pointer at the top edge, or use the Quick Menu |
-| Video fullscreen, exit fullscreen | First item in the Quick Menu, or the gamepad's left face button. In fullscreen, cancel exits, left and right seek, Select pauses or plays |
+| Video fullscreen, exit fullscreen | Hold Select, the first item in the Quick Menu, or the gamepad's left face button. In fullscreen, holding Select or cancel exits, left and right seek, Select pauses or plays |
 | Ad block toggle | Quick Menu; the page reloads after the toggle |
 | Bookmarks | The Quick Menu lists favorites; the current site can be removed when it is already saved |
 | More options | The Quick Menu opens the older advanced menu |
@@ -169,15 +171,15 @@ The same cell means different things on different surfaces. The table is the res
 | Direction | Arrows: move the pointer | Arrows: move the pointer | D-pad and left stick: move the pointer. L2 / R2 speed it up | — |
 | Swipe | Touch surface: move the pointer | — | Right stick: scroll | When reported as touches: move the pointer |
 | Confirm | Select: click | Return, when the system treats it as Select: click | A: click | No separate click; if a button is treated as Select, it clicks |
-| Cancel | Menu: back | Escape, when the system treats it as Menu: back | B: back | — |
+| Cancel | Menu (Back): search on a plain page | Escape, when the system treats it as Menu: search | B: search | — |
 | Menu | Play/Pause: Quick Menu. With video it arrives through the media session | No matching key unless the system reports it as play/pause | Right face button, or a short − / Create / View: Quick Menu | — |
-| Fullscreen video | First Quick Menu item | Same as the remote; the Quick Menu must be opened first | Left face button, or the Quick Menu | — |
-| History | Back and forward in the Quick Menu; Menu only goes back | Same as the remote | L1 back, R1 forward; B only goes back | — |
+| Fullscreen video | Hold Select, or the first Quick Menu item | Same as the remote; the Quick Menu must be opened first | Left face button, or the Quick Menu | — |
+| History | Back and forward in the Quick Menu | Same as the remote | L1 back, R1 forward | — |
 | Double-tap Up or Down | Scroll | Scroll | D-pad double-tap: scroll | — |
 | Characters, Delete | — | Type or delete with pointer mode off | — | — |
 | Game Mode | Not supported | Not supported | Hold − / Create / View | Not supported |
 | Other keys | — | Ignored while pointer mode is on | +, Home, L3, R3, touchpad: ignored while browsing; given to the page in Game Mode | Keys the system does not report separately: ignored |
 
-In video fullscreen: left and right become seek, Select becomes pause/play, Menu or B leaves fullscreen, and play/pause plus the gamepad's right face button still open the Quick Menu.
+In video fullscreen: left and right become seek, Select becomes pause/play, holding Select or pressing Menu or B leaves fullscreen, and play/pause plus the gamepad's right face button still open the Quick Menu.
 
 With the Quick Menu or the top bar open: direction and Select go to that surface, and Menu or B closes it. Pressing play/pause again also closes the Quick Menu. Repeated media-session reports do not close it.

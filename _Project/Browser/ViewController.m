@@ -24,6 +24,8 @@
 #import "BrowserVideoPlaybackCoordinator.h"
 #import "BrowserViewModel.h"
 #import "ViewController.h"
+#import "BrowserControlsGuideViewController.h"
+#import <GameController/GameController.h>
 
 #import <objc/runtime.h>
 
@@ -155,6 +157,15 @@ static char kBrowserObserverLifetimeKey;
                                                  name:kBrowserGlobalSelectPressEndedNotification
                                                object:nil];
 
+    [[NSNotificationCenter defaultCenter] addObserver:self
+                                             selector:@selector(handleControlsGuideAppDidBecomeActive:)
+                                                 name:UIApplicationDidBecomeActiveNotification
+                                               object:nil];
+    [[NSNotificationCenter defaultCenter] addObserver:self
+                                             selector:@selector(handleControlsGuideControllerDidConnect:)
+                                                 name:GCControllerDidConnectNotification
+                                               object:nil];
+
     [self.tabCoordinator restoreInitialStateOrCreateFirstTab];
 }
 
@@ -163,10 +174,10 @@ static char kBrowserObserverLifetimeKey;
     [self openPendingVoiceSearchIfAny];
     [self openPendingContinueIfAny];
     [self.tabCoordinator webViewDidAppear];
-    if (!self.preferencesStore.dontShowHintsOnLaunch && !self.displayedHintsOnLaunch) {
-        [self showHintsAlert];
+    if (!self.displayedHintsOnLaunch) {
+        self.displayedHintsOnLaunch = YES;
+        [self showControlsGuideIfDue];
     }
-    self.displayedHintsOnLaunch = YES;
 }
 
 - (void)viewDidDisappear:(BOOL)animated {
@@ -181,11 +192,13 @@ static char kBrowserObserverLifetimeKey;
 
 - (void)handleApplicationWillResignActive:(NSNotification *)notification {
     (void)notification;
+    [BrowserControlsGuideViewController markAppActive];
     [self.tabCoordinator persistSession];
 }
 
 - (void)handleApplicationDidEnterBackground:(NSNotification *)notification {
     (void)notification;
+    [BrowserControlsGuideViewController markAppActive];
     [self.tabCoordinator persistSession];
 }
 
@@ -590,28 +603,54 @@ static char kBrowserObserverLifetimeKey;
 }
 
 - (void)showHintsAlert {
-    UIAlertController *alertController = [UIAlertController alertControllerWithTitle:@"Usage Guide"
-                                                                             message:@"Arrows / D-pad move the cursor; push against a screen edge to scroll, or swipe up or down on the remote.\nSelect / A clicks; hold Select for full screen on the video under the pointer (Quick Menu > Full Screen Video does the same). After you search a site once, Quick Menu > Search lets you speak the query.\nMenu / B goes back, and leaves full screen video.\nPlay/Pause / X opens the Quick Menu; hold Play/Pause (or B on a gamepad) for voice search.\nIn full screen: Select pauses, Left/Right skip 10 seconds.\nGamepad: Switch Y / PS square / Xbox X plays the video full screen, L1 back, R1 forward, R3 voice search, hold L2 / R2 to move faster."
-                                                                      preferredStyle:UIAlertControllerStyleAlert];
+    [self presentControlsGuideOfKind:[BrowserControlsGuideViewController preferredKind]];
+}
 
-    __weak typeof(self) weakSelf = self;
-    if (self.preferencesStore.dontShowHintsOnLaunch) {
-        [alertController addAction:[UIAlertAction actionWithTitle:@"Always Show On Launch"
-                                                            style:UIAlertActionStyleDestructive
-                                                          handler:^(__unused UIAlertAction *action) {
-            weakSelf.preferencesStore.dontShowHintsOnLaunch = NO;
-        }]];
-    } else {
-        [alertController addAction:[UIAlertAction actionWithTitle:@"Don't Show This Again"
-                                                            style:UIAlertActionStyleDestructive
-                                                          handler:^(__unused UIAlertAction *action) {
-            weakSelf.preferencesStore.dontShowHintsOnLaunch = YES;
-        }]];
+/// First launch of a build, or back after more than 48 hours away: show the remote or gamepad manual.
+- (void)showControlsGuideIfDue {
+    BOOL due = [BrowserControlsGuideViewController shouldShowOnLaunch];
+    [BrowserControlsGuideViewController markAppActive];
+    if (due) {
+        [self showHintsAlert];
     }
-    [alertController addAction:[UIAlertAction actionWithTitle:@"Dismiss"
-                                                        style:UIAlertActionStyleCancel
-                                                      handler:nil]];
-    [self presentViewController:alertController animated:YES completion:nil];
+}
+
+- (void)presentControlsGuideOfKind:(BrowserControlsGuideKind)kind {
+    if (self.presentedViewController != nil) {
+        return;
+    }
+    if (kind == BrowserControlsGuideKindGamepad) {
+        [BrowserControlsGuideViewController markGamepadGuideShown];
+    }
+    [self deactivateTopBarFocusMode];
+    // ViewController is a GCEventViewController that keeps gamepad input away from UIKit, and the
+    // presented guide sits in its responder chain. Without this, A / B never reach the guide and the
+    // gamepad cannot close it, while the gamepad handlers ignore input because a UI is presented.
+    self.controllerUserInteractionEnabled = YES;
+    BrowserControlsGuideViewController *guide = [[BrowserControlsGuideViewController alloc] initWithKind:kind];
+    __weak typeof(self) weakSelf = self;
+    guide.dismissHandler = ^{
+        weakSelf.controllerUserInteractionEnabled = NO;
+        [weakSelf.remoteInputController refreshInteractionState];
+    };
+    [self presentViewController:guide animated:YES completion:nil];
+}
+
+- (void)handleControlsGuideAppDidBecomeActive:(NSNotification *)notification {
+    (void)notification;
+    if (self.displayedHintsOnLaunch) {
+        [self showControlsGuideIfDue];
+    }
+}
+
+- (void)handleControlsGuideControllerDidConnect:(NSNotification *)notification {
+    GCController *controller = notification.object;
+    if (![controller isKindOfClass:[GCController class]] || controller.extendedGamepad == nil) {
+        return;
+    }
+    if ([BrowserControlsGuideViewController shouldShowGamepadGuideOnConnect]) {
+        [self presentControlsGuideOfKind:BrowserControlsGuideKindGamepad];
+    }
 }
 
 #pragma mark - Page video full screen
@@ -644,7 +683,22 @@ static char kBrowserObserverLifetimeKey;
     NSString *message = enabled
         ? [NSString stringWithFormat:@"Game Mode On  ·  hold %@ to return to the browser", toggleButtonName]
         : @"Game Mode Off";
-    [self showToastWithMessage:message];
+    [self showToastWithMessage:message visibleDuration:1.0];
+}
+
+/// While any UI is presented (Quick Menu, alerts, the guide) the gamepad drives UIKit focus like the
+/// remote, so the sticks and D-pad move between menu items. Otherwise GCEventViewController keeps
+/// gamepad input for the browser's own pointer handling.
+- (void)browserRemoteInputControllerSyncGamepadUIKitInput {
+    BOOL wanted = self.presentedViewController != nil;
+    if (self.controllerUserInteractionEnabled != wanted) {
+        self.controllerUserInteractionEnabled = wanted;
+    }
+}
+
+- (void)presentViewController:(UIViewController *)viewControllerToPresent animated:(BOOL)flag completion:(void (^)(void))completion {
+    self.controllerUserInteractionEnabled = YES;
+    [super presentViewController:viewControllerToPresent animated:flag completion:completion];
 }
 
 - (void)browserRemoteInputControllerEvaluateGamepadScript:(NSString *)script {
@@ -652,6 +706,10 @@ static char kBrowserObserverLifetimeKey;
 }
 
 - (void)showToastWithMessage:(NSString *)message {
+    [self showToastWithMessage:message visibleDuration:3.0];
+}
+
+- (void)showToastWithMessage:(NSString *)message visibleDuration:(NSTimeInterval)visibleDuration {
     [self.toastLabel removeFromSuperview];
     UILabel *label = [UILabel new];
     label.text = [NSString stringWithFormat:@"   %@   ", message];
@@ -668,7 +726,7 @@ static char kBrowserObserverLifetimeKey;
     label.frame = frame;
     [self.view addSubview:label];
     self.toastLabel = label;
-    [UIView animateWithDuration:0.4 delay:3.0 options:UIViewAnimationOptionCurveEaseIn animations:^{
+    [UIView animateWithDuration:0.4 delay:visibleDuration options:UIViewAnimationOptionCurveEaseIn animations:^{
         label.alpha = 0.0;
     } completion:^(__unused BOOL finished) {
         [label removeFromSuperview];
@@ -895,6 +953,14 @@ static NSString *BrowserJSONLiteral(id object) {
 /// Hold Play/Pause or press R3: straight to the voice prompt of the default search site.
 - (BOOL)isSearchPromptShowing {
     return self.searchPrompt != nil && self.searchPrompt.presentingViewController != nil;
+}
+
+- (void)browserRemoteInputControllerOpenSearch {
+    if (self.preferencesStore.searchTemplates.firstObject != nil) {
+        [self browserRemoteInputControllerOpenVoiceSearch];
+    } else {
+        [self showInputURLorSearchGoogle];
+    }
 }
 
 - (void)browserRemoteInputControllerOpenVoiceSearch {
@@ -1371,12 +1437,17 @@ static NSString *BrowserJSONLiteral(id object) {
 - (void)browserRemoteInputControllerGoBack {
     if (self.webview.canGoBack) {
         [self.webview goBack];
+    } else {
+        // Pages that change their address with pushState are not always in the native back list.
+        [self.webview evaluateJavaScriptWithoutWaiting:@"history.back();"];
     }
 }
 
 - (void)browserRemoteInputControllerGoForward {
     if (self.webview.canGoForward) {
         [self.webview goForward];
+    } else {
+        [self.webview evaluateJavaScriptWithoutWaiting:@"history.forward();"];
     }
 }
 

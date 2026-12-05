@@ -27,13 +27,13 @@ The remote and gamepads share the same logical keys. The gamepad D-pad, A, B and
 
 | State | Direction | Confirm | Cancel | Menu |
 | --- | --- | --- | --- | --- |
-| Browsing a page | Move pointer; pushing into a screen edge scrolls the page | Click (never starts fullscreen) | Go back; asks whether to quit when there is no history | Open Quick Menu |
-| Video fullscreen | Left / right seeks back / forward 10 seconds; hold to keep seeking | Pause / play | Exit fullscreen; the video keeps playing in the page | Open Quick Menu |
+| Browsing a page | Move pointer; pushing into a screen edge scrolls the page | Click; hold to play the video under the pointer fullscreen | Open search (voice search of the default site, or the URL / search box) | Open Quick Menu |
+| Video fullscreen | Left / right seeks back / forward 10 seconds; hold to keep seeking | Pause / play; hold to exit fullscreen | Exit fullscreen; the video keeps playing in the page | Open Quick Menu |
 | Quick Menu | Select | Run | Close menu | Close menu |
 
 On a gamepad the left face button (Switch Y, PS5 square, Xbox X) plays the video under the pointer full screen (`gamepadFullscreenButtonDidChange:`); the Play/Pause press tvOS derives from it is ignored for 0.4 seconds.
 
-Play/Pause opens the Quick Menu the moment it goes down (`playPauseHoldFired` in `BrowserRemoteInputController.m` marks that the release must be ignored). Waiting for the release missed presses whose release was never delivered.
+Play/Pause opens the Quick Menu on release and has no hold action (`handleInterceptedPlayPausePhase:` in `BrowserRemoteInputController.m`). A cancelled press also opens it, so a press whose release never arrives is not lost. Going back in history is Quick Menu > Go Back (or gamepad L1); leaving the app is the TV button.
 
 Confirm now takes effect on press. It used to wait 0.3 seconds to detect a double click; that wait has been removed, and the Play/Pause double-press gesture has been removed too. The Advanced Menu is now reached from **More Options** in the Quick Menu.
 
@@ -105,9 +105,9 @@ Video URLs are no longer handed to AVPlayer. On sites such as Bilibili, YouTube 
 - Injection and message bridge: the "Page agent, script bridge and ad blocking" section of `BrowserWebView.m`
 - Native state: the "Page video full screen" section of `ViewController.m`; the top bar and pointer are hidden while `pageVideoActive` is true
 
-A click (`activate`) only clicks; it never starts fullscreen, and nothing goes fullscreen on its own. Guessing from a click whether the user meant "play this fullscreen" misfired on inputs and links, differently on every site.
+A short click (`activate`) only clicks; it never starts fullscreen, and nothing goes fullscreen on its own. Guessing from a click whether the user meant "play this fullscreen" misfired on inputs and links, differently on every site.
 
-Fullscreen is an explicit command, the first Quick Menu item, **Full Screen Video** (`fullscreenAt`). Target order:
+Fullscreen is an explicit command: hold Select (hold it again to leave), or the first Quick Menu item, **Full Screen Video** (`fullscreenAt`). Target order:
 
 1. An iframe is under the pointer: only that frame is asked.
 2. A video whose box contains the pointer (a playing one first, then the largest).

@@ -56,6 +56,7 @@
 		A1B49AC22D810000001D58A1 /* BrowserWatchHistoryStore.m in Sources */ = {isa = PBXBuildFile; fileRef = A1B49AC12D810000001D58A1 /* BrowserWatchHistoryStore.m */; };
 		A1B49B072D820000001D58A1 /* ContentProvider.m in Sources */ = {isa = PBXBuildFile; fileRef = A1B49B022D820000001D58A1 /* ContentProvider.m */; };
 		A1B49B082D820000001D58A1 /* TopShelf.appex in Embed App Extensions */ = {isa = PBXBuildFile; fileRef = A1B49B062D820000001D58A1 /* TopShelf.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		A1C0DE032E000000001D58A1 /* BrowserControlsGuideViewController.m in Sources */ = {isa = PBXBuildFile; fileRef = A1C0DE022E000000001D58A1 /* BrowserControlsGuideViewController.m */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -162,6 +163,8 @@
 		A1B49B052D820000001D58A1 /* Browser.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = Browser.entitlements; sourceTree = "<group>"; };
 		A1B49B062D820000001D58A1 /* TopShelf.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = TopShelf.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		A1B49B202D820000001D58A1 /* BrowserHandoff.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = BrowserHandoff.h; sourceTree = "<group>"; };
+		A1C0DE012E000000001D58A1 /* BrowserControlsGuideViewController.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = BrowserControlsGuideViewController.h; sourceTree = "<group>"; };
+		A1C0DE022E000000001D58A1 /* BrowserControlsGuideViewController.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = BrowserControlsGuideViewController.m; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -265,6 +268,8 @@
 				A1B49B202D820000001D58A1 /* BrowserHandoff.h */,
 				A1B49AC02D810000001D58A1 /* BrowserWatchHistoryStore.h */,
 				A1B49AC12D810000001D58A1 /* BrowserWatchHistoryStore.m */,
+				A1C0DE012E000000001D58A1 /* BrowserControlsGuideViewController.h */,
+				A1C0DE022E000000001D58A1 /* BrowserControlsGuideViewController.m */,
 				A1B49AB02D810000001D58A1 /* BrowserSiteSearch.h */,
 				A1B49AB12D810000001D58A1 /* BrowserSiteSearch.m */,
 				A1B49AA02D800000001D58A1 /* BrowserSearchIntent.swift */,
@@ -532,6 +537,7 @@
 				A1B49A922D700030001D58A1 /* BrowserPageActionCoordinator.m in Sources */,
 				A1B49A952D700040001D58A1 /* BrowserRemoteInputController.m in Sources */,
 				A1B49AC22D810000001D58A1 /* BrowserWatchHistoryStore.m in Sources */,
+				A1C0DE032E000000001D58A1 /* BrowserControlsGuideViewController.m in Sources */,
 				A1B49AB22D810000001D58A1 /* BrowserSiteSearch.m in Sources */,
 				A1B49AA12D800000001D58A1 /* BrowserSearchIntent.swift in Sources */,
 				A1B49A8C2D700010001D58A1 /* BrowserTabCoordinator.m in Sources */,

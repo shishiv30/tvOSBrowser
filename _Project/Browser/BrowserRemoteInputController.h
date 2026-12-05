@@ -7,6 +7,11 @@ NS_ASSUME_NONNULL_BEGIN
 
 - (nullable UIScrollView *)browserRemoteInputControllerActiveScrollView;
 - (nullable UIViewController *)browserRemoteInputControllerPresentedViewController;
+/// Called on every gamepad change, before it is handled: lets the host route gamepad input to UIKit
+/// focus while a menu or alert is up.
+- (void)browserRemoteInputControllerSyncGamepadUIKitInput;
+/// Back on a plain page: voice search of the default site, or the URL / search box when none is set.
+- (void)browserRemoteInputControllerOpenSearch;
 - (BOOL)browserRemoteInputControllerTopBarFocusActive;
 - (BOOL)browserRemoteInputControllerCanActivateTopBarFocus;
 - (void)browserRemoteInputControllerActivateTopBarFocus;
