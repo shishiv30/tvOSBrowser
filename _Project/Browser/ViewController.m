@@ -423,7 +423,17 @@ static char kBrowserObserverLifetimeKey;
                                                                              message:@""
                                                                       preferredStyle:UIAlertControllerStyleAlert];
 
-    // Voice search first: Play/Pause then Select is the shortest way in.
+    // Go Back first: Play/Pause then Select is the shortest way back. Shown whenever a page is open;
+    // pages that change their address with pushState go back through history.back().
+    if (self.webview.canGoBack || self.webview.request.URL.absoluteString.length > 0) {
+        [alertController addAction:[UIAlertAction actionWithTitle:@"Go Back"
+                                                            style:UIAlertActionStyleDefault
+                                                          handler:^(__unused UIAlertAction *action) {
+            [self browserRemoteInputControllerGoBack];
+        }]];
+    }
+
+    // Voice search next.
     for (NSDictionary *searchTemplate in self.preferencesStore.searchTemplates) {
         NSString *name = [self nameForSearchTemplate:searchTemplate];
         if (name.length == 0) {
@@ -464,14 +474,6 @@ static char kBrowserObserverLifetimeKey;
                                                             style:UIAlertActionStyleDefault
                                                           handler:^(__unused UIAlertAction *action) {
             [self presentSiteSearchPrompt];
-        }]];
-    }
-
-    if (self.webview.canGoBack) {
-        [alertController addAction:[UIAlertAction actionWithTitle:@"Go Back"
-                                                            style:UIAlertActionStyleDefault
-                                                          handler:^(__unused UIAlertAction *action) {
-            [self.webview goBack];
         }]];
     }
 
